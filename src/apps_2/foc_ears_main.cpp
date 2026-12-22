@@ -10,6 +10,9 @@
 #include "IMUSensor.h"
 #include "EarMotor.h"
 #include "board_config.h" // ACTIVE_BOARD — per-unit calibration + capability profile
+#ifdef FIELD_LOG
+#include "FieldLog.h"
+#endif
 
 // ============================================================================
 #pragma region CONFIGURATION
@@ -316,7 +319,16 @@ void Anim_Task(void *param)
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
             const float HEADPAT_ATTACK_ALPHA = 0.5f; // τ ≈ 20 ms at 200 Hz
+#ifdef FIELD_LOG
+            // Pixel count must be read before read() clears the measurement.
+            const float activePixels = distanceSensor.readReg16Bit(VL53L1X::RESULT__DSS_ACTUAL_EFFECTIVE_SPADS_SD0) / 256.0f;
+#endif
             float rawDist = (float)distanceSensor.read(false);
+#ifdef FIELD_LOG
+            FieldLog::addDistanceReading(distanceSensor.ranging_data.range_mm, distanceSensor.ranging_data.range_status,
+                                         distanceSensor.ranging_data.peak_signal_count_rate_MCPS,
+                                         distanceSensor.ranging_data.ambient_count_rate_MCPS, activePixels);
+#endif
             // Serial.printf(">RawDist:%f\n", rawDist);
             if (distanceSensor.ranging_data.range_status == VL53L1X::RangeValid)
             {
@@ -560,6 +572,10 @@ void Anim_Task(void *param)
         // Serial.printf(">RightTgt:%f\n", rightTarget);
         // Serial.printf(">LeftTarget:%f\n", leftTarget);
 
+#ifdef FIELD_LOG
+        FieldLog::addMotionSample(imuState, rightTarget, leftTarget, headpatIntensity);
+#endif
+
         mot1->setPosition(constrain(rightTarget, 0.0f, MOTOR_THROW));
         mot2->setPosition(constrain(leftTarget, 0.0f, MOTOR_THROW));
     }
@@ -705,6 +721,9 @@ void setup()
 
     Wire.begin(I2C_SDA, I2C_SCL);
     pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+#ifdef FIELD_LOG
+    FieldLog::begin(BOOT_BUTTON_PIN); // before motor init: may erase recordings
+#endif
 
     // Distance Sensor — only if this unit is populated with one (board profile).
     //   expected + found     → normal headpat operation
@@ -836,6 +855,10 @@ void setup()
         1,
         NULL,
         ARDUINO_RUNNING_CORE);
+
+#ifdef FIELD_LOG
+    FieldLog::startTask();
+#endif
 }
 
 #pragma endregion

@@ -869,6 +869,10 @@ void setup()
 
 void loop()
 {
+    // setup() has started every task, so this one has nothing left to do. Deleting it
+    // stops it spinning on core 1 at Anim_Task's priority, where it kept the CPU after
+    // every I2C wait until the next 1 ms tick.
+    vTaskDelete(NULL);
 }
 
 #pragma endregion

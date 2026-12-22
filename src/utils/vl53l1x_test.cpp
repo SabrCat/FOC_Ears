@@ -22,6 +22,9 @@
 #define I2C_SCL 18
 #define RGB_LED_PIN 8
 
+// Medium = what the ears use. Long = this test's old setting.
+const VL53L1X::DistanceMode DISTANCE_MODE = VL53L1X::Medium;
+
 VL53L1X sensor;
 CRGB onboard_led[1];
 
@@ -86,6 +89,34 @@ CRGB distanceToColor(uint16_t distance)
   }
 }
 
+// Bus clear (I2C spec UM10204, 3.1.16): a reset in the middle of a transfer can leave a
+// device half-way through sending a byte, so the first transfer after boot fails.
+// Nine clock pulses let it finish its byte; a STOP condition then frees the bus.
+void clearI2cBus()
+{
+  pinMode(I2C_SDA, OUTPUT_OPEN_DRAIN);
+  pinMode(I2C_SCL, OUTPUT_OPEN_DRAIN);
+  digitalWrite(I2C_SDA, HIGH);
+  digitalWrite(I2C_SCL, HIGH);
+  delayMicroseconds(10);
+  for (int pulse = 0; pulse < 9; pulse++)
+  {
+    digitalWrite(I2C_SCL, LOW);
+    delayMicroseconds(10);
+    digitalWrite(I2C_SCL, HIGH);
+    delayMicroseconds(10);
+  }
+  // STOP: SDA rises while SCL is high.
+  digitalWrite(I2C_SCL, LOW);
+  delayMicroseconds(10);
+  digitalWrite(I2C_SDA, LOW);
+  delayMicroseconds(10);
+  digitalWrite(I2C_SCL, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(I2C_SDA, HIGH);
+  delayMicroseconds(10);
+}
+
 void setup()
 {
   delay(2000);
@@ -99,6 +130,7 @@ void setup()
   FastLED.show();
 
   // Initialize I2C and sensor
+  clearI2cBus();
   Wire.begin(I2C_SDA, I2C_SCL, 100000);
 
   sensor.setTimeout(500);
@@ -117,7 +149,7 @@ void setup()
     }
   }
 
-  sensor.setDistanceMode(VL53L1X::Long);
+  sensor.setDistanceMode(DISTANCE_MODE);
   sensor.setMeasurementTimingBudget(50000);
   sensor.startContinuous(50);
 
@@ -136,24 +168,21 @@ void setup()
 
 void loop()
 {
-  uint16_t distance = sensor.read();
-
-  Serial.print("Distance: ");
-  Serial.print(distance);
-  Serial.print(" mm");
-
-  if (sensor.timeoutOccurred())
+  // Read the active pixel count before read() clears the measurement.
+  // The sensor switches pixels off when a lot of light comes back.
+  while (!sensor.dataReady())
   {
-    Serial.print(" (TIMEOUT)");
-    onboard_led[0] = CRGB::White; // White for timeout
   }
-  else
-  {
-    onboard_led[0] = distanceToColor(distance);
-  }
+  const float activePixels = sensor.readReg16Bit(VL53L1X::RESULT__DSS_ACTUAL_EFFECTIVE_SPADS_SD0) / 256.0f;
+  const uint16_t distance = sensor.read(false);
 
+  Serial.printf(">distance:%u\n", distance);
+  Serial.printf(">status:%u\n", sensor.ranging_data.range_status);
+  Serial.printf(">signal:%f\n", sensor.ranging_data.peak_signal_count_rate_MCPS);
+  Serial.printf(">ambient:%f\n", sensor.ranging_data.ambient_count_rate_MCPS);
+  Serial.printf(">pixels:%f\n", activePixels);
+  Serial.printf(">signalPerPixel:%f\n", sensor.ranging_data.peak_signal_count_rate_MCPS / activePixels);
+
+  onboard_led[0] = distanceToColor(distance);
   FastLED.show();
-  Serial.println();
-
-  delay(100);
 }

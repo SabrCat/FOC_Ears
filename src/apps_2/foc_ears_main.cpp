@@ -406,9 +406,26 @@ void Anim_Task(void *param)
         rightTarget += walkingAccelerationOffset;
         leftTarget += walkingAccelerationOffset;
 
-        float rollTiltOffset = imuState.roll / 45.0f;
-        rightTarget += constrain(rollTiltOffset, 0, 1);
-        leftTarget += -constrain(rollTiltOffset, -1, 0);
+        // Sideways angle of the head. Roll alone goes wild when lying on the back.
+        const float headLean = RAD_TO_DEG * asinf(sinf(imuState.roll * DEG_TO_RAD) * cosf(imuState.pitch * DEG_TO_RAD));
+        // One lean curve per ear, kinked at SHOW_OFF_START_DEG. Up to the kink the lower
+        // ear follows the lean; past it (show-off) it goes the rest of the way back and the
+        // upper ear sweeps forward. The back stop is 1.0 rad behind base.
+        {
+            const float SHOW_OFF_START_DEG = 45.0f;
+            const float SHOW_OFF_FULL_DEG = 60.0f;
+            const float LOWER_EAR_AT_START = 0.8f; // rad back at 45°: ~11° off the stop
+            const float LOWER_EAR_AT_FULL = 0.90f; // rad back at 60°: ~6° off the stop
+            const float UPPER_EAR_AT_FULL = 1.3f;  // rad forward at 60°: ~11° short of the front stop
+
+            const float lean = fabsf(headLean);
+            const float normalPart = constrain(lean / SHOW_OFF_START_DEG, 0.0f, 1.0f);
+            const float showOffPart = constrain((lean - SHOW_OFF_START_DEG) / (SHOW_OFF_FULL_DEG - SHOW_OFF_START_DEG), 0.0f, 1.0f);
+            const float lowerOffset = LOWER_EAR_AT_START * normalPart + (LOWER_EAR_AT_FULL - LOWER_EAR_AT_START) * showOffPart;
+            const float upperOffset = -UPPER_EAR_AT_FULL * showOffPart;
+            rightTarget += headLean > 0 ? lowerOffset : upperOffset;
+            leftTarget += headLean > 0 ? upperOffset : lowerOffset;
+        }
 
         float pitchTiltOffset = constrain(-(imuState.pitch + 20) / 45, 0, 1);
         rightTarget += pitchTiltOffset;

@@ -675,6 +675,35 @@ void applyUnitTuning(EarMotorConfig &cfg)
     cfg.velLpfTf = ACTIVE_BOARD.velLpfTf;
 }
 
+// Bus clear (I2C spec UM10204, 3.1.16): a reset in the middle of a transfer can leave a
+// sensor half-way through sending a byte, so the first transfer after boot fails. That
+// first transfer is the distance sensor's init → cyan double flash after resets. Nine
+// clock pulses let the sensor finish its byte; a STOP condition then frees the bus.
+void clearI2cBus()
+{
+    pinMode(I2C_SDA, OUTPUT_OPEN_DRAIN);
+    pinMode(I2C_SCL, OUTPUT_OPEN_DRAIN);
+    digitalWrite(I2C_SDA, HIGH);
+    digitalWrite(I2C_SCL, HIGH);
+    delayMicroseconds(10);
+    for (int pulse = 0; pulse < 9; pulse++)
+    {
+        digitalWrite(I2C_SCL, LOW);
+        delayMicroseconds(10);
+        digitalWrite(I2C_SCL, HIGH);
+        delayMicroseconds(10);
+    }
+    // STOP: SDA rises while SCL is high.
+    digitalWrite(I2C_SCL, LOW);
+    delayMicroseconds(10);
+    digitalWrite(I2C_SDA, LOW);
+    delayMicroseconds(10);
+    digitalWrite(I2C_SCL, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(I2C_SDA, HIGH);
+    delayMicroseconds(10);
+}
+
 // Hardware initialization and task dispatch
 void setup()
 {
@@ -719,6 +748,7 @@ void setup()
     delay(100);
     Serial.printf("FOC Ears — active board profile: %s\n", ACTIVE_BOARD.name);
 
+    clearI2cBus();
     Wire.begin(I2C_SDA, I2C_SCL);
     pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
 #ifdef FIELD_LOG
@@ -734,7 +764,17 @@ void setup()
         g_status = SystemStatus::INIT_TOF;
         updateStatusLED();
         distanceSensor.setTimeout(500);
-        if (distanceSensor.init())
+        // Up to 3 attempts: a reset in the middle of a transfer can still garble the
+        // first transfer after boot despite the bus clear (1 in 30 resets measured).
+        bool tofReady = false;
+        for (int attempt = 1; attempt <= 3 && !tofReady; attempt++)
+        {
+            tofReady = distanceSensor.init();
+            if (!tofReady)
+                Serial.printf("VL53L1X init attempt %d failed (I2C status %u, timeout %d)\n",
+                              attempt, distanceSensor.last_status, distanceSensor.timeoutOccurred());
+        }
+        if (tofReady)
         {
             distanceSensor.setDistanceMode(VL53L1X::Medium);  // better precision at close range (<1.3 m)
             distanceSensor.setMeasurementTimingBudget(50000); // 20 ms — minimum for Short mode

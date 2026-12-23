@@ -531,7 +531,7 @@ void Anim_Task(void *param)
         // Flicks — randomly triggered per ear, dampened sine wave transient.
         {
             const uint32_t FLICK_DURATION_MS = 200;
-            const float FLICK_RATE_HZ = 0.3f;       // avg flicks/s per ear
+            const float FLICK_RATE_HZ = 0.16f;      // avg flicks/s per ear (0.3 at GPN, but the loop ran at ~108 Hz, not 200)
             const float FLICK_AMPLITUDE_MIN = 1.0f; // rad
             const float FLICK_AMPLITUDE_MAX = 2.0f; // rad
 

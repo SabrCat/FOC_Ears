@@ -266,6 +266,8 @@ void Anim_Task(void *param)
     uint32_t leftFlickStart = 0;
     float rightFlickAmplitude = 1.0f;
     float leftFlickAmplitude = 1.0f;
+    float directionHold = 0.0f;
+    uint32_t lastTurningTime = 0;
 
     float rightListenIntensity = 0.0f;
     float rightListenTarget = 0.0f; // rad in [0.2, 2.3] — rightward targets only
@@ -397,9 +399,23 @@ void Anim_Task(void *param)
         rightTarget += nodMotionOffset;
         leftTarget += nodMotionOffset;
 
-        float headRotationLookaheadOffset = imuState.gz / 100.0f * 0.3f;
-        rightTarget += -constrain(headRotationLookaheadOffset, -1.0f, 0);
-        leftTarget += constrain(headRotationLookaheadOffset, 0, 1.0f);
+        // Head turn: the ears keep pointing at their spot in the room while the head turns,
+        // then move to the new resting pose once it stops.
+        {
+            const float TURNING_DPS = 30.0f;       // slower than this: the ears just move along
+            const uint32_t STOPPED_AFTER_MS = 100; // a head shake reverses faster than this
+            const float RETURN_ALPHA = 0.04f;      // τ ≈ 120 ms at 200 Hz
+            const float HOLD_LIMIT = 0.8f;         // rad, stays off the back stop
+
+            if (fabsf(imuState.gz) > TURNING_DPS)
+                lastTurningTime = millis();
+            directionHold += imuState.gz * DEG_TO_RAD * dt;
+            if (millis() - lastTurningTime > STOPPED_AFTER_MS)
+                directionHold -= directionHold * RETURN_ALPHA;
+            directionHold = constrain(directionHold, -HOLD_LIMIT, HOLD_LIMIT);
+            rightTarget += directionHold;
+            leftTarget -= directionHold;
+        }
 
         float walkingAccelerationOffset = imuState.laz * 2.0f * 0.6f * gaitSuppress;
         walkingAccelerationOffset = constrain(walkingAccelerationOffset, -0.3f, 0.3f);

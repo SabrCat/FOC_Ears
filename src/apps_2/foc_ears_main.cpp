@@ -389,6 +389,9 @@ void Anim_Task(void *param)
 
         float rightTarget = base;
         float leftTarget = base;
+#ifdef FIELD_LOG
+        FieldLog::AnimationState animationLog;
+#endif
 
         // Social — ears perk forward with conversation activity, suppressed while walking.
         float socialOffset = -socialNorm * 1.0f;
@@ -527,6 +530,9 @@ void Anim_Task(void *param)
                 headDelta = fmodf(headDelta + PI, 2.0f * PI) - PI;
                 float listenPos = base - LISTEN_DEPTH * sinf(rightListenTarget - headDelta);
                 listenPos = constrain(listenPos, 0.2f, 2.3f);
+#ifdef FIELD_LOG
+                animationLog.rightListenPosition = listenPos;
+#endif
                 rightTarget += (listenPos - rightTarget) * rightListenIntensity;
                 // Serial.printf(">listenRPos:%f\n", listenPos);
                 // Serial.printf(">listenRInt:%f\n", rightListenIntensity);
@@ -553,6 +559,9 @@ void Anim_Task(void *param)
                 headDelta = fmodf(headDelta + PI, 2.0f * PI) - PI;
                 float listenPos = base + LISTEN_DEPTH * sinf(leftListenTarget - headDelta);
                 listenPos = constrain(listenPos, 0.2f, 2.3f);
+#ifdef FIELD_LOG
+                animationLog.leftListenPosition = listenPos;
+#endif
                 leftTarget += (listenPos - leftTarget) * leftListenIntensity;
                 // Serial.printf(">listenLPos:%f\n", listenPos);
                 // Serial.printf(">listenLInt:%f\n", leftListenIntensity);
@@ -596,6 +605,10 @@ void Anim_Task(void *param)
                 leftFlickOffset = leftFlickAmplitude * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
             }
 
+#ifdef FIELD_LOG
+            animationLog.rightFlick = rightFlickOffset;
+            animationLog.leftFlick = leftFlickOffset;
+#endif
             rightTarget += rightFlickOffset;
             leftTarget += leftFlickOffset;
         }
@@ -606,7 +619,15 @@ void Anim_Task(void *param)
         // Serial.printf(">LeftTarget:%f\n", leftTarget);
 
 #ifdef FIELD_LOG
-        FieldLog::addMotionSample(imuState, rightTarget, leftTarget, headpatIntensity);
+        animationLog.gaitLateral = gaitEnvLay / GAIT_SATURATION;
+        animationLog.gaitVertical = gaitEnvLaz / GAIT_SATURATION;
+        animationLog.nod = nodNorm;
+        animationLog.look = lookNorm;
+        animationLog.social = socialNorm;
+        animationLog.rightListenIntensity = rightListenIntensity;
+        animationLog.leftListenIntensity = leftListenIntensity;
+        animationLog.turnHold = directionHold;
+        FieldLog::addMotionSample(imuState, rightTarget, leftTarget, headpatIntensity, animationLog);
 #endif
 
         mot1->setPosition(constrain(rightTarget, 0.0f, MOTOR_THROW));

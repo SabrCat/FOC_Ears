@@ -29,10 +29,24 @@ namespace FieldLog
     // Starts the writer task on core 1. Call after the other tasks are created.
     void startTask();
 
+    // What the animation layers did on one sample, so the gates (walking, social)
+    // and the random layers (listen, flicks) can be checked on real data instead of
+    // re-derived offline.
+    struct AnimationState
+    {
+        float gaitLateral = 0.0f, gaitVertical = 0.0f; // envelopes / GAIT_SATURATION; the walking gate uses the smaller one
+        float nod = 0.0f, look = 0.0f, social = 0.0f;   // normalised indices, 0..1
+        float rightListenIntensity = 0.0f, leftListenIntensity = 0.0f;
+        float rightListenPosition = 0.0f, leftListenPosition = 0.0f; // rad: where listening pulls each ear
+        float rightFlick = 0.0f, leftFlick = 0.0f;                   // rad
+        float turnHold = 0.0f;                                       // rad: trailing head turn
+    };
+
     // Called by Anim_Task on every sample (200 Hz). Gyro and acceleration are
     // averaged over 4 samples, everything else is taken from the latest one; one
-    // record is stored per 4 samples (50 Hz).
-    void addMotionSample(const IMUSensor::State &imu, float rightTarget, float leftTarget, float headpatIntensity);
+    // motion record is stored per 4 samples (50 Hz), one animation record per 8 (25 Hz).
+    void addMotionSample(const IMUSensor::State &imu, float rightTarget, float leftTarget, float headpatIntensity,
+                         const AnimationState &animation);
 
     // Called by Anim_Task on every new distance reading (~10 Hz).
     void addDistanceReading(uint16_t distanceMm, uint8_t rangeStatus, float signalMcps, float ambientMcps, float activePixels);

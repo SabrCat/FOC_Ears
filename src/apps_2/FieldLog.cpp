@@ -17,7 +17,7 @@ namespace FieldLog
         // The parser script mirrors these structs — change both together and bump
         // FORMAT_VERSION.
         constexpr size_t RECORD_SIZE = 32;
-        constexpr uint8_t FORMAT_VERSION = 1;
+        constexpr uint8_t FORMAT_VERSION = 2; // 2: adds ANIMATION records
 
         enum RecordType : uint8_t
         {
@@ -26,6 +26,7 @@ namespace FieldLog
             DISTANCE = 3, // every distance reading
             MARKER = 4,   // boot button press
             STATS = 5,    // every 10 s: logger health
+            ANIMATION = 6, // 25 Hz: what each animation layer contributed
         };
 
         struct __attribute__((packed)) Header
@@ -51,6 +52,18 @@ namespace FieldLog
             int16_t roll, pitch, yaw;        // ° × 100
             int16_t rightTarget, leftTarget; // rad × 1000, before the 0..MOTOR_THROW clamp
             int16_t headpatIntensity;        // × 10000
+            uint8_t unused[2];
+        };
+
+        struct __attribute__((packed)) AnimationRecord
+        {
+            Header header;
+            int16_t gaitLateral, gaitVertical;                 // × 1000 (can exceed 1)
+            int16_t nod, look, social;                         // × 10000
+            int16_t rightListenIntensity, leftListenIntensity; // × 10000
+            int16_t rightListenPosition, leftListenPosition;   // rad × 1000
+            int16_t rightFlick, leftFlick;                     // rad × 1000
+            int16_t turnHold;                                  // rad × 1000
             uint8_t unused[2];
         };
 
@@ -84,6 +97,7 @@ namespace FieldLog
 
         // ── Tuning ───────────────────────────────────────────────────────────────
         constexpr int SAMPLES_PER_MOTION_RECORD = 4;  // 200 Hz Anim_Task → 50 Hz records
+        constexpr int SAMPLES_PER_ANIMATION_RECORD = 8; // → 25 Hz: layers change slower than raw motion
         constexpr uint32_t WRITER_PERIOD_MS = 20;     // writer task wake-up + button poll
         constexpr uint32_t MIN_PRESS_MS = 50;         // shorter = contact bounce, ignored
         constexpr uint32_t CLEAR_HOLD_MS = 20000;     // long enough that nobody clears by accident
@@ -114,6 +128,7 @@ namespace FieldLog
         float gyroSum[3] = {};
         float accelerationSum[3] = {};
         int motionSampleCount = 0;
+        int animationSampleCount = 0;
 
         // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -256,6 +271,24 @@ namespace FieldLog
             }
         }
 
+        void addAnimationRecord(const AnimationState &animation)
+        {
+            AnimationRecord record = {};
+            record.gaitLateral = toFixed(animation.gaitLateral, 1000.0f);
+            record.gaitVertical = toFixed(animation.gaitVertical, 1000.0f);
+            record.nod = toFixed(animation.nod, 10000.0f);
+            record.look = toFixed(animation.look, 10000.0f);
+            record.social = toFixed(animation.social, 10000.0f);
+            record.rightListenIntensity = toFixed(animation.rightListenIntensity, 10000.0f);
+            record.leftListenIntensity = toFixed(animation.leftListenIntensity, 10000.0f);
+            record.rightListenPosition = toFixed(animation.rightListenPosition, 1000.0f);
+            record.leftListenPosition = toFixed(animation.leftListenPosition, 1000.0f);
+            record.rightFlick = toFixed(animation.rightFlick, 1000.0f);
+            record.leftFlick = toFixed(animation.leftFlick, 1000.0f);
+            record.turnHold = toFixed(animation.turnHold, 1000.0f);
+            enqueue(record, ANIMATION, millis());
+        }
+
         void writerTask(void *)
         {
             uint32_t lastStatsMs = millis();
@@ -321,8 +354,15 @@ namespace FieldLog
         xTaskCreatePinnedToCore(writerTask, "FieldLog_Task", 4096, NULL, 1, NULL, ARDUINO_RUNNING_CORE);
     }
 
-    void addMotionSample(const IMUSensor::State &imu, float rightTarget, float leftTarget, float headpatIntensity)
+    void addMotionSample(const IMUSensor::State &imu, float rightTarget, float leftTarget, float headpatIntensity,
+                         const AnimationState &animation)
     {
+        if (++animationSampleCount >= SAMPLES_PER_ANIMATION_RECORD)
+        {
+            animationSampleCount = 0;
+            addAnimationRecord(animation);
+        }
+
         const float gyro[3] = {imu.gx, imu.gy, imu.gz};
         const float acceleration[3] = {imu.ax, imu.ay, imu.az};
         for (int axis = 0; axis < 3; axis++)

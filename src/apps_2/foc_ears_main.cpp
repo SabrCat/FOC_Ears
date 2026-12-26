@@ -477,10 +477,11 @@ void Anim_Task(void *param)
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
             const float HEADPAT_ATTACK_ALPHA = 0.5f;      // τ ≈ 20 ms at 200 Hz
-            const float HEADPAT_RELEASE_ALPHA = 0.04f;    // τ ≈ 125 ms at 200 Hz
-            const float HEADPAT_FLUTTER_THRESHOLD = 0.7f; // intensity fraction where flutter starts
-            const float HEADPAT_FLUTTER_FREQ_HZ = 10.0f;
-            const float HEADPAT_FLUTTER_AMPLITUDE = 0.3f; // rad
+            const float HEADPAT_RELEASE_ALPHA = 0.08f;    // τ ≈ 60 ms at 200 Hz (0.04 felt slow, 26.12)
+            const float HEADPAT_FLUTTER_START = 0.6f;     // intensity where flutter starts …
+            const float HEADPAT_FLUTTER_FULL = 0.85f;     // … and is full: a hand over hair peaks ~0.88 (26.12)
+            const float HEADPAT_FLUTTER_FREQ_HZ = 10.0f;  // 6 Hz felt too slow (26.12)
+            const float HEADPAT_FLUTTER_AMPLITUDE = 0.4f; // rad, forward swing: the old ±0.3 at a real pat's intensity, unclipped (0.8 too big, 26.12)
             const float HEADPAT_FLUTTER_PHASE = 0.8f;     // rad, the left ear lags the right
 
             headpatSwitch.update(now);
@@ -491,12 +492,13 @@ void Anim_Task(void *param)
 
             // Flutter — oscillation envelope opens only at high intensity (very close contact).
             float flutterEnv = constrain(
-                (headpatIntensity - HEADPAT_FLUTTER_THRESHOLD) / (1.0f - HEADPAT_FLUTTER_THRESHOLD),
+                (headpatIntensity - HEADPAT_FLUTTER_START) / (HEADPAT_FLUTTER_FULL - HEADPAT_FLUTTER_START),
                 0.0f, 1.0f);
             float t = (float)now * 1e-3f;
+            // Forward only: the pose sits just under the command limit, a backward swing would be cut off.
             for (Side side : BOTH_EARS)
-                flutter[side.index] = flutterEnv * HEADPAT_FLUTTER_AMPLITUDE *
-                                      sinf(2.0f * PI * HEADPAT_FLUTTER_FREQ_HZ * t + side.index * HEADPAT_FLUTTER_PHASE);
+                flutter[side.index] = -flutterEnv * HEADPAT_FLUTTER_AMPLITUDE * 0.5f *
+                                      (1.0f - cosf(2.0f * PI * HEADPAT_FLUTTER_FREQ_HZ * t + side.index * HEADPAT_FLUTTER_PHASE));
             // Serial.printf(">headpat:%f\n", headpatIntensity);
         }
         const Pose headpatPose{.angle = HEADPAT_ANGLE, .weight = headpatIntensity, .level = Level::Touch};

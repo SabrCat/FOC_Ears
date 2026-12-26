@@ -327,9 +327,9 @@ void Anim_Task(void *param)
             const float HEADPAT_ATTACK_ALPHA = 0.8f; // per sensor reading (~16 Hz), not per loop pass
             // Only a hand counts. A hand returns much more light per active pixel than hair at the
             // same distance (desk test 22.12, field log 23.12). For a hand that light falls
-            // exponentially with distance (fit: 58.7 * exp(-d / 37.5 mm)); the bar sits at half the
-            // hand fit, the middle between the brightest hair (0.42x) and the weakest hand (0.61x).
-            const float HAND_BAR_AT_30MM = 13.2f;     // MCPS per active pixel
+            // exponentially with distance (fit: 58.7 * exp(-d / 37.5 mm)); the bar sits at 0.8x the
+            // hand fit: a hair clump lying on the window reached that (26.12), direct pats ~1x.
+            const float HAND_BAR_AT_30MM = 21.1f;     // MCPS per active pixel
             const float HAND_BAR_FALLOFF_MM = 37.5f;  // bar drops by a factor e per 37.5 mm
             // Pixel count must be read before read() clears the measurement.
             const float activePixels = distanceSensor.readReg16Bit(VL53L1X::RESULT__DSS_ACTUAL_EFFECTIVE_SPADS_SD0) / 256.0f;

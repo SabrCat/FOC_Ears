@@ -295,7 +295,7 @@ void Anim_Task(void *param)
     // with a few flicks, one ear a little behind the other, a bit different each time.
     struct PettingSession
     {
-        bool wasReal = false;             // the hand came close enough to count as petting
+        float pattedMs = 0.0f;            // time the hand was really patting in this session
         uint32_t handLastSeen = 0;        // ms
         bool reacting = false;            // huff + grumble flicks running
         uint32_t reactionStart = 0;       // ms
@@ -608,6 +608,7 @@ void Anim_Task(void *param)
             const float HAND_GONE_INTENSITY = 0.05f; // headpat below this: the hand is gone
             const float REAL_PAT_INTENSITY = 0.5f;   // a pat that got this far makes it a petting session
             const uint32_t SESSION_OVER_MS = 800;    // hand away this long: shake it off (stroke gaps 26.12: up to 0.75 s, one 1.0)
+            const float MIN_PATTED_MS = 1500.0f;     // less real patting than this (a false trigger): no reaction
             const float HUFF_RISE_MS = 70.0f, HUFF_RELEASE_MS = 150.0f;
             const float HUFF_DEPTH_MIN = 0.6f, HUFF_DEPTH_MAX = 0.9f;         // rad command back
             const float HUFF_HOLD_MIN_MS = 500.0f, HUFF_HOLD_MAX_MS = 900.0f; // 150-300 ms was gone too soon (26.12)
@@ -618,16 +619,17 @@ void Anim_Task(void *param)
             auto smoothStep = [](float x) { return x * x * (3.0f - 2.0f * x); };
 
             if (headpatIntensity > REAL_PAT_INTENSITY)
-                petting.wasReal = true;
+                petting.pattedMs += dt * 1000.0f;
             if (headpatIntensity >= HAND_GONE_INTENSITY)
             {
                 petting.handLastSeen = now;
                 petting.reacting = false; // the hand is back: the pat takes over
             }
-            else if (petting.wasReal && now - petting.handLastSeen > SESSION_OVER_MS)
+            else if (petting.pattedMs > 0.0f && now - petting.handLastSeen > SESSION_OVER_MS)
             {
-                petting.wasReal = false;
-                petting.reacting = true;
+                const bool pattedEnough = petting.pattedMs >= MIN_PATTED_MS;
+                petting.pattedMs = 0.0f; // the session is over either way
+                petting.reacting = pattedEnough;
                 petting.reactionStart = now;
                 petting.huffDepth = randomBetween(HUFF_DEPTH_MIN, HUFF_DEPTH_MAX);
                 petting.huffHoldMs = randomBetween(HUFF_HOLD_MIN_MS, HUFF_HOLD_MAX_MS);

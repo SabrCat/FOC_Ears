@@ -263,6 +263,7 @@ void Anim_Task(void *param)
 
     float distSmoothed = 150.0f; // starts at threshold — see headpat block
     float headpatIntensity = 0.0f;
+    bool lastReadingWasHand = false;
     HeadpatSwitch headpatSwitch;
     headpatSwitch.begin(BOOT_BUTTON_PIN);
     uint32_t rightFlickStart = 0;
@@ -341,8 +342,13 @@ void Anim_Task(void *param)
             // Serial.printf(">RawDist:%f\n", rawDist);
             const float lightPerPixel = distanceSensor.ranging_data.peak_signal_count_rate_MCPS / max(activePixels, 0.5f);
             const float handBar = HAND_BAR_AT_30MM * expf(-(rawDist - 30.0f) / HAND_BAR_FALLOFF_MM);
-            const bool looksLikeHand = lightPerPixel >= handBar;
-            if (distanceSensor.ranging_data.range_status == VL53L1X::RangeValid && looksLikeHand)
+            // The sensor alternates two internal measurements whose light differs by ~25 % (26.12:
+            // hair at the bar passed every other reading and held a pat for 5 s). A hand passes both.
+            const bool isHand = distanceSensor.ranging_data.range_status == VL53L1X::RangeValid &&
+                                lightPerPixel >= handBar;
+            const bool handConfirmed = isHand && lastReadingWasHand;
+            lastReadingWasHand = isHand;
+            if (handConfirmed)
             {
                 distSmoothed += (rawDist - distSmoothed) * HEADPAT_ATTACK_ALPHA;
                 // Serial.printf(">DistSmooth:%f\n", distSmoothed);

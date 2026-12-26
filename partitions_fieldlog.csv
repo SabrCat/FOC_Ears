@@ -1,0 +1,11 @@
+# Field-logger layout for the 8 MB ESP32-S3. Same as the default table except that
+# both app slots shrink from 3.2 to 1.5 MB (the firmware is ~0.5 MB) and the log
+# partition ("spiffs", found by type) grows from 1.5 to 4.875 MB. Two app slots stay,
+# so OTA can be added later without changing the table again.
+# Name,   Type, SubType,  Offset,   Size,
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x180000,
+app1,     app,  ota_1,    0x190000, 0x180000,
+spiffs,   data, spiffs,   0x310000, 0x4E0000,
+coredump, data, coredump, 0x7F0000, 0x10000,

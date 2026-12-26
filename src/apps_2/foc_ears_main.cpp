@@ -232,6 +232,11 @@ void Anim_Task(void *param)
     const float GAIT_ATTACK_TAU = 1.0f;  // s   — rise time (slow = needs sustained walking)
     const float GAIT_DECAY_TAU = 1.5f;   // s   — fall time between steps
     const float GAIT_SATURATION = 0.04f; // g   — min(envLay,envLaz) at "fully walking" (tune this)
+    // Nods and head shakes shake the head mount like steps do (26.12: vigorous nods read as
+    // walking and switched social off for 3-5 s). While the head turns fast, the walking
+    // envelopes get no input and fade.
+    const float GAIT_GATE_DPS = 60.0f;      // head rotation above this does not count as steps
+    const uint32_t GAIT_GATE_HOLD_MS = 200; // a nod turns around (rate ~0, acceleration peak) within this
 
     // Nod index: pitch gyro magnitude (gy) → asymmetric EMA
     const float NOD_ATTACK_TAU = 0.10f;  // s   — snappy social response
@@ -259,6 +264,7 @@ void Anim_Task(void *param)
     float bpLay = 0.0f, bpLaz = 0.0f;
     float gaitEnvLay = 0.0f, gaitEnvLaz = 0.0f; // separate envelopes, min'd into gaitIdx
     float gaitIdx = 0.0f;
+    uint32_t lastFastRotationTime = 0;
     float nodIdx = 0.0f;
     float lookIdx = 0.0f;
 
@@ -375,6 +381,11 @@ void Anim_Task(void *param)
         bpLay += (hpLay - bpLay) * bpLpAlpha;
         bpLaz += (hpLaz - bpLaz) * bpLpAlpha;
         float laySig = fabsf(bpLay), lazSig = fabsf(bpLaz);
+        const float headRotation = sqrtf(imuState.gx * imuState.gx + imuState.gy * imuState.gy + imuState.gz * imuState.gz);
+        if (headRotation > GAIT_GATE_DPS)
+            lastFastRotationTime = millis();
+        if (millis() - lastFastRotationTime < GAIT_GATE_HOLD_MS)
+            laySig = lazSig = 0.0f;
         gaitEnvLay += (laySig - gaitEnvLay) * ((laySig > gaitEnvLay) ? gaitAttackAlpha : gaitDecayAlpha);
         gaitEnvLaz += (lazSig - gaitEnvLaz) * ((lazSig > gaitEnvLaz) ? gaitAttackAlpha : gaitDecayAlpha);
         gaitIdx = min(gaitEnvLay, gaitEnvLaz);

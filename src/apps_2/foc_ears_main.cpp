@@ -236,12 +236,12 @@ void Anim_Task(void *param)
     // Nod index: pitch gyro magnitude (gy) → asymmetric EMA
     const float NOD_ATTACK_TAU = 0.10f;  // s   — snappy social response
     const float NOD_DECAY_TAU = 1.0f;    // s   — lingers after activity stops
-    const float NOD_SATURATION = 150.0f; // °/s — gy level at "fully nodding" (tune this)
+    const float NOD_SATURATION = 75.0f; // °/s — gy level at "fully nodding" (tune this; was 150 while the gyro read 2x)
 
     // Look index: yaw gyro magnitude (gz) → asymmetric EMA (head shake / scan)
     const float LOOK_ATTACK_TAU = 0.15f;  // s
     const float LOOK_DECAY_TAU = 0.75f;   // s
-    const float LOOK_SATURATION = 800.0f; // °/s — gz level at "actively scanning" (tune this)
+    const float LOOK_SATURATION = 400.0f; // °/s — gz level at "actively scanning" (tune this; was 800 while the gyro read 2x)
 
     // Social layer: (nod + look), suppressed by gait → ears perk forward
     const float SOCIAL_DEPTH = 1.5f;        // rad shift toward forward at full social
@@ -413,12 +413,12 @@ void Anim_Task(void *param)
         const Pose socialPose{.angle = REST_ANGLE - 1.0f, .weight = socialNorm, .level = Level::Social};
 
         // Nod bob — the ears bob along with a nod while talking.
-        const float nodBob = imuState.gy / 200.0f * 0.3f * socialNorm;
+        const float nodBob = imuState.gy / 100.0f * 0.3f * socialNorm;
 
         // Head turn: the ears keep pointing at their spot in the room while the head turns,
         // then move to the new resting pose once it stops.
         {
-            const float TURNING_DPS = 30.0f;       // slower than this: the ears just move along
+            const float TURNING_DPS = 15.0f;       // slower than this: the ears just move along
             const uint32_t STOPPED_AFTER_MS = 100; // a head shake reverses faster than this
             const float RETURN_ALPHA = 0.04f;      // τ ≈ 120 ms at 200 Hz
             const float HOLD_LIMIT = 0.8f;         // rad, stays off the back stop

@@ -19,10 +19,16 @@ bool IMUSensor::begin(TwoWire  &wire,
     // Everything that writes to the chip must come AFTER this call.
     if (!_mpu.begin(addr, &wire)) return false;
 
-    // Adafruit begin() sets accel ±2 g and gyro ±500°/s.
-    // Accel is re-confirmed explicitly; gyro is left at ±500°/s (GYRO_SCALE = 65.5).
-    // Calibration offsets stored below were computed at these ranges — do not change.
+    // Adafruit begin() sets accel ±2 g. Accel is re-confirmed explicitly: the calibration
+    // offsets below were computed at ±2 g — do not change.
     _mpu.setAccelerometerRange(MPU6050_RANGE_2_G);
+
+    // Read back which gyro range the chip really uses instead of assuming one: 26.12 it ran
+    // at ±250 °/s while ±500 was assumed, so every rate (and the angles) read 2x.
+    // GYRO_CONFIG bits 4:3 (FS_SEL) = 0..3 → ±250 / 500 / 1000 / 2000 °/s.
+    const uint8_t gyroRange = (readReg8(REG_GYRO_CONFIG) >> 3) & 0x03;
+    _gyroScale = 131.0f / (1 << gyroRange);
+    Serial.printf("IMU gyro range: +-%d deg/s\n", 250 << gyroRange);
 
     // Re-apply calibration offsets.  The chip subtracts these from every ADC
     // result before outputting, so readMotion6() returns bias-free data
@@ -53,9 +59,9 @@ bool IMUSensor::update()
     const float ax_s = axr / ACCEL_SCALE;   // sensor frame, [g]
     const float ay_s = ayr / ACCEL_SCALE;
     const float az_s = azr / ACCEL_SCALE;
-    const float gx_s = gxr / GYRO_SCALE;    // sensor frame, [°/s]
-    const float gy_s = gyr / GYRO_SCALE;    // NOTE: updateIMU() converts °/s → rad/s internally —
-    const float gz_s = gzr / GYRO_SCALE;    //       pass °/s, NOT rad/s.
+    const float gx_s = gxr / _gyroScale;    // sensor frame, [°/s]
+    const float gy_s = gyr / _gyroScale;    // NOTE: updateIMU() converts °/s → rad/s internally —
+    const float gz_s = gzr / _gyroScale;    //       pass °/s, NOT rad/s.
 
     // ── Axis remap ────────────────────────────────────────────────────────────
     // The MPU6050 is mounted with a +90° rotation around Z relative to
@@ -89,6 +95,14 @@ bool IMUSensor::update()
         const float yawErrRad = _filter.getYawRadians();           // [-π, +π]
         gz -= yawErrRad * _yawDecay * (180.0f / M_PI);
     }
+
+    // Mahony integrates over the step it is given, not the time that passed. Give it the
+    // measured time since the last update (22.12: the loop ran at ~110 Hz while 200 was
+    // assumed, so the angles came out ~0.55x). The clamp guards against a stalled frame.
+    const uint32_t nowUs = micros();
+    if (_lastUpdateUs != 0)
+        _filter.begin(1.0f / constrain((nowUs - _lastUpdateUs) * 1e-6f, 0.001f, 0.05f));
+    _lastUpdateUs = nowUs;
 
     _filter.updateIMU(gx, gy, gz, ax, ay, az);
 
@@ -131,6 +145,15 @@ void IMUSensor::writeReg16(uint8_t reg, int16_t val)
     _wire->write(static_cast<uint8_t>(val >> 8));
     _wire->write(static_cast<uint8_t>(val & 0xFF));
     _wire->endTransmission();
+}
+
+uint8_t IMUSensor::readReg8(uint8_t reg)
+{
+    _wire->beginTransmission(_addr);
+    _wire->write(reg);
+    if (_wire->endTransmission(false) != 0) return 0;
+    if (_wire->requestFrom(_addr, static_cast<uint8_t>(1)) != 1) return 0;
+    return _wire->read();
 }
 
 bool IMUSensor::readMotion6(int16_t &ax, int16_t &ay, int16_t &az,

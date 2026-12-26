@@ -33,8 +33,8 @@ public:
     //   addr        — 0x68 (default) or 0x69 (AD0 high)
     //   calXA..ZG   — six int16_t values from the calibration sketch output line
     //                 "Active offsets [XA YA ZA XG YG ZG]:"
-    //   sampleHz    — how fast you will call update() — must match exactly.
-    //                 Sets Mahony's integration step to 1/sampleHz seconds.
+    //   sampleHz    — how fast you will call update(). Only the first step uses it;
+    //                 after that update() measures the real time between calls.
     //   yawDecay    — restoring-force gain toward yaw = 0  [1/s]
     //                 Time constant ≈ 1/yawDecay seconds.
     //                 0.0  → pure gyro integration (unlimited drift)
@@ -50,8 +50,8 @@ public:
                float sampleHz = 200.0f,
                float yawDecay = 0.05f);
 
-    // update() — call at exactly sampleHz inside a fixed-interval loop.
-    //            Do NOT use delay(); use the micros() + lastUpdate += pattern.
+    // update() — call regularly; Mahony integrates over the measured time since
+    //            the last call, so loop jitter does not scale the angles.
     //
     // Returns false if the I²C read failed (all-zero accelerometer guard).
     // The Mahony filter is still advanced on gyro data when this happens.
@@ -70,15 +70,13 @@ public:
     float getGyroZ()      const { return _s.gz;    }
 
 private:
-    // Scale factors — tied to the ranges set in begin() and used during calibration
+    // Scale factors — tied to the ranges set in begin()
     static constexpr float ACCEL_SCALE = 16384.0f; // ±2 g     →  16384 LSB/g
-    static constexpr float GYRO_SCALE  =    65.5f; // ±500°/s →   65.5 LSB/(°/s)
-    // Note: Adafruit MPU6050::begin() sets the gyro to ±500°/s; the subsequent
-    // setGyroRange(±250°/s) call does not persist on this hardware.  Calibration
-    // was therefore run at ±500°/s, so these two must stay in sync.
+    float _gyroScale = 131.0f;                     // LSB per °/s, read back from the chip in begin()
 
     // MPU6050 register map
     static constexpr uint8_t REG_ACCEL_XOUT_H = 0x3B;
+    static constexpr uint8_t REG_GYRO_CONFIG  = 0x1B;
     static constexpr uint8_t REG_XA_OFFS_H    = 0x06;
     static constexpr uint8_t REG_YA_OFFS_H    = 0x08;
     static constexpr uint8_t REG_ZA_OFFS_H    = 0x0A;
@@ -91,9 +89,11 @@ private:
     TwoWire         *_wire    = nullptr;
     uint8_t          _addr    = 0x68;
     float            _yawDecay = 0.05f;
+    uint32_t         _lastUpdateUs = 0;
     State            _s{};
 
     void writeReg16(uint8_t reg, int16_t val);
+    uint8_t readReg8(uint8_t reg);
     bool readMotion6(int16_t &ax, int16_t &ay, int16_t &az,
                      int16_t &gx, int16_t &gy, int16_t &gz);
 };

@@ -321,10 +321,14 @@ void Anim_Task(void *param)
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
             const float HEADPAT_ATTACK_ALPHA = 0.8f; // per sensor reading (~10 Hz), not per loop pass
-#ifdef FIELD_LOG
+            // Only a hand counts. A hand returns much more light per active pixel than hair at the
+            // same distance (desk test 22.12, field log 23.12). For a hand that light falls
+            // exponentially with distance (fit: 58.7 * exp(-d / 37.5 mm)); the bar sits at half the
+            // hand fit, the middle between the brightest hair (0.42x) and the weakest hand (0.61x).
+            const float HAND_BAR_AT_30MM = 13.2f;     // MCPS per active pixel
+            const float HAND_BAR_FALLOFF_MM = 37.5f;  // bar drops by a factor e per 37.5 mm
             // Pixel count must be read before read() clears the measurement.
             const float activePixels = distanceSensor.readReg16Bit(VL53L1X::RESULT__DSS_ACTUAL_EFFECTIVE_SPADS_SD0) / 256.0f;
-#endif
             float rawDist = (float)distanceSensor.read(false);
 #ifdef FIELD_LOG
             FieldLog::addDistanceReading(distanceSensor.ranging_data.range_mm, distanceSensor.ranging_data.range_status,
@@ -332,7 +336,10 @@ void Anim_Task(void *param)
                                          distanceSensor.ranging_data.ambient_count_rate_MCPS, activePixels);
 #endif
             // Serial.printf(">RawDist:%f\n", rawDist);
-            if (distanceSensor.ranging_data.range_status == VL53L1X::RangeValid)
+            const float lightPerPixel = distanceSensor.ranging_data.peak_signal_count_rate_MCPS / max(activePixels, 0.5f);
+            const float handBar = HAND_BAR_AT_30MM * expf(-(rawDist - 30.0f) / HAND_BAR_FALLOFF_MM);
+            const bool looksLikeHand = lightPerPixel >= handBar;
+            if (distanceSensor.ranging_data.range_status == VL53L1X::RangeValid && looksLikeHand)
             {
                 distSmoothed += (rawDist - distSmoothed) * HEADPAT_ATTACK_ALPHA;
                 // Serial.printf(">DistSmooth:%f\n", distSmoothed);

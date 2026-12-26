@@ -320,7 +320,7 @@ void Anim_Task(void *param)
         if (g_tofActive && distanceSensor.dataReady())
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
-            const float HEADPAT_ATTACK_ALPHA = 0.5f; // τ ≈ 20 ms at 200 Hz
+            const float HEADPAT_ATTACK_ALPHA = 0.8f; // per sensor reading (~10 Hz), not per loop pass
 #ifdef FIELD_LOG
             // Pixel count must be read before read() clears the measurement.
             const float activePixels = distanceSensor.readReg16Bit(VL53L1X::RESULT__DSS_ACTUAL_EFFECTIVE_SPADS_SD0) / 256.0f;

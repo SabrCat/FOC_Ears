@@ -17,7 +17,7 @@ namespace FieldLog
         // The parser script mirrors these structs — change both together and bump
         // FORMAT_VERSION.
         constexpr size_t RECORD_SIZE = 32;
-        constexpr uint8_t FORMAT_VERSION = 2; // 2: adds ANIMATION records
+        constexpr uint8_t FORMAT_VERSION = 3; // 2: adds ANIMATION records, 3: adds MOTOR records
 
         enum RecordType : uint8_t
         {
@@ -27,6 +27,7 @@ namespace FieldLog
             MARKER = 4,   // boot button press
             STATS = 5,    // every 10 s: logger health
             ANIMATION = 6, // 25 Hz: what each animation layer contributed
+            MOTOR = 7,     // 25 Hz: measured ear angles and motor voltages
         };
 
         struct __attribute__((packed)) Header
@@ -67,6 +68,15 @@ namespace FieldLog
             uint8_t unused[2];
         };
 
+        struct __attribute__((packed)) MotorRecord
+        {
+            Header header;
+            int16_t rightAngle, leftAngle;               // rad × 1000, measured
+            int16_t rightVoltage, leftVoltage;           // V × 1000
+            int16_t rightVoltageLimit, leftVoltageLimit; // V × 1000
+            uint8_t unused[14];
+        };
+
         struct __attribute__((packed)) DistanceRecord
         {
             Header header;
@@ -98,6 +108,7 @@ namespace FieldLog
         // ── Tuning ───────────────────────────────────────────────────────────────
         constexpr int SAMPLES_PER_MOTION_RECORD = 4;  // 200 Hz Anim_Task → 50 Hz records
         constexpr int SAMPLES_PER_ANIMATION_RECORD = 8; // → 25 Hz: layers change slower than raw motion
+        constexpr int SAMPLES_PER_MOTOR_RECORD = 8;     // → 25 Hz: enough to tell a 0.3 s from a 2 s release
         constexpr uint32_t WRITER_PERIOD_MS = 20;     // writer task wake-up + button poll
         constexpr uint32_t MIN_PRESS_MS = 50;         // shorter = contact bounce, ignored
         constexpr uint32_t CLEAR_HOLD_MS = 20000;     // long enough that nobody clears by accident
@@ -129,6 +140,7 @@ namespace FieldLog
         float accelerationSum[3] = {};
         int motionSampleCount = 0;
         int animationSampleCount = 0;
+        int motorSampleCount = 0;
 
         // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -389,6 +401,21 @@ namespace FieldLog
         record.leftTarget = toFixed(leftTarget, 1000.0f);
         record.headpatIntensity = toFixed(headpatIntensity, 10000.0f);
         enqueue(record, MOTION, millis());
+    }
+
+    void addMotorSample(const MotorState &motors)
+    {
+        if (++motorSampleCount < SAMPLES_PER_MOTOR_RECORD)
+            return;
+        motorSampleCount = 0;
+        MotorRecord record = {};
+        record.rightAngle = toFixed(motors.rightAngle, 1000.0f);
+        record.leftAngle = toFixed(motors.leftAngle, 1000.0f);
+        record.rightVoltage = toFixed(motors.rightVoltage, 1000.0f);
+        record.leftVoltage = toFixed(motors.leftVoltage, 1000.0f);
+        record.rightVoltageLimit = toFixed(motors.rightVoltageLimit, 1000.0f);
+        record.leftVoltageLimit = toFixed(motors.leftVoltageLimit, 1000.0f);
+        enqueue(record, MOTOR, millis());
     }
 
     void addDistanceReading(uint16_t distanceMm, uint8_t rangeStatus, float signalMcps, float ambientMcps, float activePixels)

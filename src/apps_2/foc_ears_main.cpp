@@ -629,6 +629,10 @@ void Anim_Task(void *param)
         animationLog.leftFlick = flickOffsets[LEFT_EAR.index];
         animationLog.turnHold = directionHold;
         FieldLog::addMotionSample(imuState, earTargets[RIGHT_EAR.index], earTargets[LEFT_EAR.index], headpatIntensity, animationLog);
+        FieldLog::addMotorSample({.rightAngle = mot1->getPosition(), .leftAngle = mot2->getPosition(),
+                                  .rightVoltage = mot1->diagState().voltageQ, .leftVoltage = mot2->diagState().voltageQ,
+                                  .rightVoltageLimit = mot1->diagState().voltageLimit,
+                                  .leftVoltageLimit = mot2->diagState().voltageLimit});
 #endif
 
         mot1->setPosition(constrain(earTargets[RIGHT_EAR.index], STOP_MARGIN, MOTOR_THROW - STOP_MARGIN));

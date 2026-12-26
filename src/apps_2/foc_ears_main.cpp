@@ -323,7 +323,7 @@ void Anim_Task(void *param)
         if (g_tofActive && distanceSensor.dataReady())
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
-            const float HEADPAT_ATTACK_ALPHA = 0.8f; // per sensor reading (~10 Hz), not per loop pass
+            const float HEADPAT_ATTACK_ALPHA = 0.8f; // per sensor reading (~16 Hz), not per loop pass
             // Only a hand counts. A hand returns much more light per active pixel than hair at the
             // same distance (desk test 22.12, field log 23.12). For a hand that light falls
             // exponentially with distance (fit: 58.7 * exp(-d / 37.5 mm)); the bar sits at half the
@@ -844,8 +844,8 @@ void setup()
         if (tofReady)
         {
             distanceSensor.setDistanceMode(VL53L1X::Medium);  // better precision at close range (<1.3 m)
-            distanceSensor.setMeasurementTimingBudget(50000); // 20 ms — minimum for Short mode
-            distanceSensor.startContinuous(50);               // 20hz
+            distanceSensor.setMeasurementTimingBudget(50000); // 50 ms per measurement — the hand filter's bar was fitted at this
+            distanceSensor.startContinuous(65);               // ms between starts; at 50 the sensor only ran at 10.5 Hz
             g_tofActive = true;
         }
         else

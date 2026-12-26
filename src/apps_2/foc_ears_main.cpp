@@ -11,6 +11,7 @@
 #include "EarMotor.h"
 #include "board_config.h" // ACTIVE_BOARD — per-unit calibration + capability profile
 #include "HeadpatSwitch.h"
+#include "PoseMix.h"
 #ifdef FIELD_LOG
 #include "FieldLog.h"
 #endif
@@ -266,24 +267,24 @@ void Anim_Task(void *param)
     bool lastReadingWasHand = false;
     HeadpatSwitch headpatSwitch;
     headpatSwitch.begin(BOOT_BUTTON_PIN);
-    uint32_t rightFlickStart = 0;
-    uint32_t leftFlickStart = 0;
-    float rightFlickAmplitude = 1.0f;
-    float leftFlickAmplitude = 1.0f;
+    // Per-ear memory of the behaviours that run independently on each ear.
+    struct ListenEar
+    {
+        bool active = false;
+        float intensity = 0.0f;
+        float direction = 0.0f; // rad in [0.2, 2.3]: which way this ear listens
+        float referenceYaw = 0.0f;
+        uint32_t holdUntil = 0;
+    };
+    struct FlickEar
+    {
+        uint32_t start = 0;
+        float amplitude = 1.0f;
+    };
+    ListenEar listenEars[2];
+    FlickEar flickEars[2];
     float directionHold = 0.0f;
     uint32_t lastTurningTime = 0;
-
-    float rightListenIntensity = 0.0f;
-    float rightListenTarget = 0.0f; // rad in [0.2, 2.3] — rightward targets only
-    float rightListenRefYaw = 0.0f;
-    uint32_t rightListenHoldUntil = 0;
-    bool rightListenActive = false;
-
-    float leftListenIntensity = 0.0f;
-    float leftListenTarget = 0.0f; // rad in [-2.3, -0.2] — leftward targets only
-    float leftListenRefYaw = 0.0f;
-    uint32_t leftListenHoldUntil = 0;
-    bool leftListenActive = false;
 
     // ── Derived constants (computed once from tuning values above) ────────────
     const float dt = 1.0f / SAMPLE_HZ;
@@ -399,24 +400,20 @@ void Anim_Task(void *param)
         // Serial.printf(">look:%f\n", lookNorm);
         // Serial.printf(">social:%f\n", socialNorm);
 
-        // ── Animation layers ──────────────────────────────────────────────────
+        // ── Animation: each behaviour says what it wants, the mixer decides (PoseMix.h) ──
 
-        const float base = 1.5;
-
-        float rightTarget = base;
-        float leftTarget = base;
+        const float REST_ANGLE = 1.5f;  // rad: ears sideways
+        const float STOP_MARGIN = 0.1f; // rad, ~6°: forward/back are calibrated AT the stops, so stay off them
+        const uint32_t now = millis();
 #ifdef FIELD_LOG
         FieldLog::AnimationState animationLog;
 #endif
 
         // Social — ears perk forward with conversation activity, suppressed while walking.
-        float socialOffset = -socialNorm * 1.0f;
-        rightTarget += socialOffset;
-        leftTarget += socialOffset;
+        const Pose socialPose{.angle = REST_ANGLE - 1.0f, .weight = socialNorm, .level = Level::Social};
 
-        float nodMotionOffset = imuState.gy / 200.0f * 0.3f * socialNorm;
-        rightTarget += nodMotionOffset;
-        leftTarget += nodMotionOffset;
+        // Nod bob — the ears bob along with a nod while talking.
+        const float nodBob = imuState.gy / 200.0f * 0.3f * socialNorm;
 
         // Head turn: the ears keep pointing at their spot in the room while the head turns,
         // then move to the new resting pose once it stops.
@@ -427,89 +424,67 @@ void Anim_Task(void *param)
             const float HOLD_LIMIT = 0.8f;         // rad, stays off the back stop
 
             if (fabsf(imuState.gz) > TURNING_DPS)
-                lastTurningTime = millis();
+                lastTurningTime = now;
             directionHold += imuState.gz * DEG_TO_RAD * dt;
-            if (millis() - lastTurningTime > STOPPED_AFTER_MS)
+            if (now - lastTurningTime > STOPPED_AFTER_MS)
                 directionHold -= directionHold * RETURN_ALPHA;
             directionHold = constrain(directionHold, -HOLD_LIMIT, HOLD_LIMIT);
-            rightTarget += directionHold;
-            leftTarget -= directionHold;
         }
 
-        float walkingAccelerationOffset = imuState.laz * 2.0f * 0.6f * gaitSuppress;
-        walkingAccelerationOffset = constrain(walkingAccelerationOffset, -0.3f, 0.3f);
-        rightTarget += walkingAccelerationOffset;
-        leftTarget += walkingAccelerationOffset;
+        // Walking bob — vertical acceleration while walking.
+        const float walkingBob = constrain(imuState.laz * 2.0f * 0.6f * gaitSuppress, -0.3f, 0.3f);
 
         // Sideways angle of the head. Roll alone goes wild when lying on the back.
         const float headLean = RAD_TO_DEG * asinf(sinf(imuState.roll * DEG_TO_RAD) * cosf(imuState.pitch * DEG_TO_RAD));
-        // One lean curve per ear, kinked at SHOW_OFF_START_DEG. Up to the kink the lower
-        // ear follows the lean; past it (show-off) it goes the rest of the way back and the
-        // upper ear sweeps forward. The back stop is 1.0 rad behind base.
-        {
-            const float SHOW_OFF_START_DEG = 45.0f;
-            const float SHOW_OFF_FULL_DEG = 60.0f;
-            const float LOWER_EAR_AT_START = 0.8f; // rad back at 45°: ~11° off the stop
-            const float LOWER_EAR_AT_FULL = 0.90f; // rad back at 60°: ~6° off the stop
-            const float UPPER_EAR_AT_FULL = 1.3f;  // rad forward at 60°: ~11° short of the front stop
+        // Lean: up to SHOW_OFF_START_DEG the lower ear follows the lean back; past it (show-off)
+        // the lower ear goes the rest of the way back and the upper ear sweeps forward.
+        const float SHOW_OFF_START_DEG = 45.0f;
+        const float SHOW_OFF_FULL_DEG = 60.0f;
+        const float LOWER_EAR_AT_START = 0.8f; // rad back at 45°: ~11° off the stop
+        const float LOWER_EAR_AT_FULL = 0.90f; // rad back at 60°: ~6° off the stop
+        const float UPPER_EAR_AT_FULL = 1.3f;  // rad forward at 60°: ~11° short of the front stop
+        const Level LEAN_LEVEL = Level::Social; // listen fades a normal lean, as before; to experiment: Level::BodyPose keeps it
+        const float normalLean = constrain(fabsf(headLean) / SHOW_OFF_START_DEG, 0.0f, 1.0f);
+        const float showOff = constrain((fabsf(headLean) - SHOW_OFF_START_DEG) / (SHOW_OFF_FULL_DEG - SHOW_OFF_START_DEG), 0.0f, 1.0f);
 
-            const float lean = fabsf(headLean);
-            const float normalPart = constrain(lean / SHOW_OFF_START_DEG, 0.0f, 1.0f);
-            const float showOffPart = constrain((lean - SHOW_OFF_START_DEG) / (SHOW_OFF_FULL_DEG - SHOW_OFF_START_DEG), 0.0f, 1.0f);
-            const float lowerOffset = LOWER_EAR_AT_START * normalPart + (LOWER_EAR_AT_FULL - LOWER_EAR_AT_START) * showOffPart;
-            const float upperOffset = -UPPER_EAR_AT_FULL * showOffPart;
-            rightTarget += headLean > 0 ? lowerOffset : upperOffset;
-            leftTarget += headLean > 0 ? upperOffset : lowerOffset;
-        }
-
-        float pitchTiltOffset = constrain(-(imuState.pitch + 20) / 45, 0, 1);
-        rightTarget += pitchTiltOffset;
-        leftTarget += pitchTiltOffset;
-        // Serial.printf(">PitchOffset:%f\n", pitchTiltOffset);
+        // Look up — the ears rotate outward when the head tips back past 20°.
+        const Pose lookUpPose{.angle = REST_ANGLE + 1.0f, .weight = constrain(-(imuState.pitch + 20) / 45, 0, 1), .level = Level::BodyPose};
 
         // Headpat — asymmetric EMA on proximity: fast attack, slow release.
         // distSmoothed is clamped to threshold when the hand is absent, so rawProximity
         // snaps to 0 instantly on dropout; headpatIntensity then decays via RELEASE_ALPHA.
+        const float HEADPAT_ANGLE = REST_ANGLE + 0.85f; // rad: 0.15 short of the back stop, so a flick still has room
+        float flutter[2];
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
-            const float HEADPAT_DEPTH = 1.0f;             // rad outward (toward back) at full contact
             const float HEADPAT_ATTACK_ALPHA = 0.5f;      // τ ≈ 20 ms at 200 Hz
             const float HEADPAT_RELEASE_ALPHA = 0.04f;    // τ ≈ 125 ms at 200 Hz
             const float HEADPAT_FLUTTER_THRESHOLD = 0.7f; // intensity fraction where flutter starts
             const float HEADPAT_FLUTTER_FREQ_HZ = 10.0f;
             const float HEADPAT_FLUTTER_AMPLITUDE = 0.3f; // rad
-            const float HEADPAT_FLUTTER_PHASE = 0.8f;     // rad offset between ears
+            const float HEADPAT_FLUTTER_PHASE = 0.8f;     // rad, the left ear lags the right
 
-            const uint32_t now = millis();
             headpatSwitch.update(now);
             float rawProximity = headpatSwitch.enabled() ? 1.0f - distSmoothed / HEADPAT_THRESHOLD_MM : 0.0f;
             rawProximity = max(rawProximity, headpatSwitch.confirmationPat(now));
             float headpatAlpha = (rawProximity > headpatIntensity) ? HEADPAT_ATTACK_ALPHA : HEADPAT_RELEASE_ALPHA;
             headpatIntensity += (rawProximity - headpatIntensity) * headpatAlpha;
 
-            float headpatOffset = headpatIntensity * HEADPAT_DEPTH;
-
             // Flutter — oscillation envelope opens only at high intensity (very close contact).
             float flutterEnv = constrain(
                 (headpatIntensity - HEADPAT_FLUTTER_THRESHOLD) / (1.0f - HEADPAT_FLUTTER_THRESHOLD),
                 0.0f, 1.0f);
-            float t = (float)millis() * 1e-3f;
-            float flutterRight = flutterEnv * HEADPAT_FLUTTER_AMPLITUDE *
-                                 sinf(2.0f * PI * HEADPAT_FLUTTER_FREQ_HZ * t);
-            float flutterLeft = flutterEnv * HEADPAT_FLUTTER_AMPLITUDE *
-                                sinf(2.0f * PI * HEADPAT_FLUTTER_FREQ_HZ * t + HEADPAT_FLUTTER_PHASE);
-
-            rightTarget += headpatOffset + flutterRight;
-            leftTarget += headpatOffset + flutterLeft;
-
+            float t = (float)now * 1e-3f;
+            for (Side side : BOTH_EARS)
+                flutter[side.index] = flutterEnv * HEADPAT_FLUTTER_AMPLITUDE *
+                                      sinf(2.0f * PI * HEADPAT_FLUTTER_FREQ_HZ * t + side.index * HEADPAT_FLUTTER_PHASE);
             // Serial.printf(">headpat:%f\n", headpatIntensity);
         }
+        const Pose headpatPose{.angle = HEADPAT_ANGLE, .weight = headpatIntensity, .level = Level::Touch};
 
-        // Listen — each ear independently tracks an idle directional target,
-        // compensated for head rotation. The listen position lerps directly into each
-        // ear's target at full intensity, suppressing contributions from other layers.
-        // Right ear picks rightward targets; left ear leftward. Both stay in [0.2, 2.3]
-        // to avoid high-current positions at the mechanical limits.
+        // Listen — each ear independently tracks an idle direction in the room, compensated for
+        // head rotation. Right ear listens rightward, left ear leftward.
+        Pose listenPoses[2];
         {
             const float LISTEN_DEPTH = 0.8f;
             const float LISTEN_ATTACK_ALPHA = 0.08f;
@@ -522,74 +497,38 @@ void Anim_Task(void *param)
             const float LISTEN_SUPPRESS_THRESHOLD = 0.7f; // above this, active event fades
 
             const int32_t triggerThreshold = (int32_t)(LISTEN_RATE_HZ * dt * 65536.0f);
-            const uint32_t now = millis();
             const float yawNow = imuState.yaw * DEG_TO_RAD;
             const float suppress = constrain(socialNorm + gaitNorm, 0.0f, 1.0f);
 
-            // Right ear — rightward targets in [0.2, 2.3] rad
-            if (!rightListenActive && suppress < LISTEN_SPAWN_THRESHOLD && random(65536) < triggerThreshold)
+            for (Side side : BOTH_EARS)
             {
-                rightListenTarget = (float)random(20, 231) / 100.0f;
-                rightListenRefYaw = yawNow;
-                rightListenHoldUntil = now + LISTEN_HOLD_MIN_MS +
+                ListenEar &listen = listenEars[side.index];
+                if (!listen.active && suppress < LISTEN_SPAWN_THRESHOLD && random(65536) < triggerThreshold)
+                {
+                    listen.direction = (float)random(20, 231) / 100.0f;
+                    listen.referenceYaw = yawNow;
+                    listen.holdUntil = now + LISTEN_HOLD_MIN_MS +
                                        (uint32_t)random(0L, (long)(LISTEN_HOLD_MAX_MS - LISTEN_HOLD_MIN_MS));
-                rightListenActive = true;
-            }
-            {
-                const bool inHold = rightListenActive && now < rightListenHoldUntil;
+                    listen.active = true;
+                }
+                const bool inHold = listen.active && now < listen.holdUntil;
                 // Hard threshold: during hold, intensity targets 1.0 while quiet and 0 when active.
                 // Recovery from brief activity reuses the same fast attack alpha.
                 const float desired = (inHold && suppress < LISTEN_SUPPRESS_THRESHOLD) ? 1.0f : 0.0f;
-                if (rightListenActive && !inHold && rightListenIntensity < 0.01f)
-                    rightListenActive = false;
-                const float alpha = (desired > rightListenIntensity) ? LISTEN_ATTACK_ALPHA : inHold ? LISTEN_SUPPRESS_ALPHA
-                                                                                                    : LISTEN_DECAY_ALPHA;
-                rightListenIntensity += (desired - rightListenIntensity) * alpha;
-                float headDelta = yawNow - rightListenRefYaw;
+                if (listen.active && !inHold && listen.intensity < 0.01f)
+                    listen.active = false;
+                const float alpha = (desired > listen.intensity) ? LISTEN_ATTACK_ALPHA : inHold ? LISTEN_SUPPRESS_ALPHA
+                                                                                                : LISTEN_DECAY_ALPHA;
+                listen.intensity += (desired - listen.intensity) * alpha;
+                float headDelta = yawNow - listen.referenceYaw;
                 headDelta = fmodf(headDelta + PI, 2.0f * PI) - PI;
-                float listenPos = base - LISTEN_DEPTH * sinf(rightListenTarget - headDelta);
-                listenPos = constrain(listenPos, 0.2f, 2.3f);
-#ifdef FIELD_LOG
-                animationLog.rightListenPosition = listenPos;
-#endif
-                rightTarget += (listenPos - rightTarget) * rightListenIntensity;
-                // Serial.printf(">listenRPos:%f\n", listenPos);
-                // Serial.printf(">listenRInt:%f\n", rightListenIntensity);
+                const float listenAngle = constrain(REST_ANGLE - LISTEN_DEPTH * sinf(listen.direction - side.sign * headDelta), 0.2f, 2.3f);
+                listenPoses[side.index] = {.angle = listenAngle, .weight = listen.intensity, .level = Level::Attention};
             }
-
-            // Left ear — leftward targets in [-2.3, -0.2] rad; sign flipped so ear moves forward
-            if (!leftListenActive && suppress < LISTEN_SPAWN_THRESHOLD && random(65536) < triggerThreshold)
-            {
-                leftListenTarget = -(float)random(20, 231) / 100.0f;
-                leftListenRefYaw = yawNow;
-                leftListenHoldUntil = now + LISTEN_HOLD_MIN_MS +
-                                      (uint32_t)random(0L, (long)(LISTEN_HOLD_MAX_MS - LISTEN_HOLD_MIN_MS));
-                leftListenActive = true;
-            }
-            {
-                const bool inHold = leftListenActive && now < leftListenHoldUntil;
-                const float desired = (inHold && suppress < LISTEN_SUPPRESS_THRESHOLD) ? 1.0f : 0.0f;
-                if (leftListenActive && !inHold && leftListenIntensity < 0.01f)
-                    leftListenActive = false;
-                const float alpha = (desired > leftListenIntensity) ? LISTEN_ATTACK_ALPHA : inHold ? LISTEN_SUPPRESS_ALPHA
-                                                                                                   : LISTEN_DECAY_ALPHA;
-                leftListenIntensity += (desired - leftListenIntensity) * alpha;
-                float headDelta = yawNow - leftListenRefYaw;
-                headDelta = fmodf(headDelta + PI, 2.0f * PI) - PI;
-                float listenPos = base + LISTEN_DEPTH * sinf(leftListenTarget - headDelta);
-                listenPos = constrain(listenPos, 0.2f, 2.3f);
-#ifdef FIELD_LOG
-                animationLog.leftListenPosition = listenPos;
-#endif
-                leftTarget += (listenPos - leftTarget) * leftListenIntensity;
-                // Serial.printf(">listenLPos:%f\n", listenPos);
-                // Serial.printf(">listenLInt:%f\n", leftListenIntensity);
-            }
-
-            // Serial.printf(">listenSuppress:%f\n", suppress);
         }
 
         // Flicks — randomly triggered per ear, dampened sine wave transient.
+        float flickOffsets[2];
         {
             const uint32_t FLICK_DURATION_MS = 200;
             const float FLICK_RATE_HZ = 0.16f;      // avg flicks/s per ear (0.3 at GPN, but the loop ran at ~108 Hz, not 200)
@@ -597,45 +536,48 @@ void Anim_Task(void *param)
             const float FLICK_AMPLITUDE_MAX = 2.0f; // rad
 
             const int32_t flickTriggerThreshold = (int32_t)(FLICK_RATE_HZ * dt * 65536.0f);
-            const uint32_t now = millis();
-            if (random(65536) < flickTriggerThreshold && now - rightFlickStart > FLICK_DURATION_MS)
+            for (Side side : BOTH_EARS)
             {
-                rightFlickStart = now;
-                rightFlickAmplitude = FLICK_AMPLITUDE_MIN +
+                FlickEar &flick = flickEars[side.index];
+                if (random(65536) < flickTriggerThreshold && now - flick.start > FLICK_DURATION_MS)
+                {
+                    flick.start = now;
+                    flick.amplitude = FLICK_AMPLITUDE_MIN +
                                       (float)random(0, 101) / 100.0f * (FLICK_AMPLITUDE_MAX - FLICK_AMPLITUDE_MIN);
+                }
+                flickOffsets[side.index] = 0.0f;
+                if (now - flick.start < FLICK_DURATION_MS)
+                {
+                    float ft = (float)(now - flick.start) / FLICK_DURATION_MS;
+                    flickOffsets[side.index] = flick.amplitude * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
+                }
             }
-            if (random(65536) < flickTriggerThreshold && now - leftFlickStart > FLICK_DURATION_MS)
-            {
-                leftFlickStart = now;
-                leftFlickAmplitude = FLICK_AMPLITUDE_MIN +
-                                     (float)random(0, 101) / 100.0f * (FLICK_AMPLITUDE_MAX - FLICK_AMPLITUDE_MIN);
-            }
+        }
 
-            float rightFlickOffset = 0.0f;
-            float leftFlickOffset = 0.0f;
-            if (now - rightFlickStart < FLICK_DURATION_MS)
-            {
-                float ft = (float)(now - rightFlickStart) / FLICK_DURATION_MS;
-                rightFlickOffset = rightFlickAmplitude * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
-            }
-            if (now - leftFlickStart < FLICK_DURATION_MS)
-            {
-                float ft = (float)(now - leftFlickStart) / FLICK_DURATION_MS;
-                leftFlickOffset = leftFlickAmplitude * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
-            }
-
-#ifdef FIELD_LOG
-            animationLog.rightFlick = rightFlickOffset;
-            animationLog.leftFlick = leftFlickOffset;
-#endif
-            rightTarget += rightFlickOffset;
-            leftTarget += leftFlickOffset;
+        // ── Mix: one list per ear, the level decides who wins ────────────────
+        float earTargets[2];
+        for (Side side : BOTH_EARS)
+        {
+            const bool isLowerEar = side.sign * headLean > 0;
+            const Pose poses[] = {
+                socialPose,
+                listenPoses[side.index],
+                lookUpPose,
+                {.angle = isLowerEar ? REST_ANGLE + LOWER_EAR_AT_FULL : REST_ANGLE - UPPER_EAR_AT_FULL, .weight = showOff, .level = Level::BodyPose},
+                headpatPose,
+            };
+            const Movement movements[] = {
+                {.offset = nodBob, .level = Level::Social},
+                {.offset = side.sign * directionHold, .level = Level::Social}, // listen corrects for head turns itself
+                {.offset = walkingBob, .level = Level::Social},
+                {.offset = isLowerEar ? LOWER_EAR_AT_START * normalLean : 0.0f, .level = LEAN_LEVEL}, // stacks, like the bobs
+                {.offset = flutter[side.index], .level = Level::Touch},
+                {.offset = flickOffsets[side.index], .level = Level::Reflex},
+            };
+            earTargets[side.index] = mixEar(REST_ANGLE, poses, movements);
         }
 
         // ── Finalize ───────────────────────────────────────────────────────────
-
-        // Serial.printf(">RightTgt:%f\n", rightTarget);
-        // Serial.printf(">LeftTarget:%f\n", leftTarget);
 
 #ifdef FIELD_LOG
         animationLog.gaitLateral = gaitEnvLay / GAIT_SATURATION;
@@ -643,14 +585,18 @@ void Anim_Task(void *param)
         animationLog.nod = nodNorm;
         animationLog.look = lookNorm;
         animationLog.social = socialNorm;
-        animationLog.rightListenIntensity = rightListenIntensity;
-        animationLog.leftListenIntensity = leftListenIntensity;
+        animationLog.rightListenIntensity = listenEars[RIGHT_EAR.index].intensity;
+        animationLog.leftListenIntensity = listenEars[LEFT_EAR.index].intensity;
+        animationLog.rightListenPosition = listenPoses[RIGHT_EAR.index].angle;
+        animationLog.leftListenPosition = listenPoses[LEFT_EAR.index].angle;
+        animationLog.rightFlick = flickOffsets[RIGHT_EAR.index];
+        animationLog.leftFlick = flickOffsets[LEFT_EAR.index];
         animationLog.turnHold = directionHold;
-        FieldLog::addMotionSample(imuState, rightTarget, leftTarget, headpatIntensity, animationLog);
+        FieldLog::addMotionSample(imuState, earTargets[RIGHT_EAR.index], earTargets[LEFT_EAR.index], headpatIntensity, animationLog);
 #endif
 
-        mot1->setPosition(constrain(rightTarget, 0.0f, MOTOR_THROW));
-        mot2->setPosition(constrain(leftTarget, 0.0f, MOTOR_THROW));
+        mot1->setPosition(constrain(earTargets[RIGHT_EAR.index], STOP_MARGIN, MOTOR_THROW - STOP_MARGIN));
+        mot2->setPosition(constrain(earTargets[LEFT_EAR.index], STOP_MARGIN, MOTOR_THROW - STOP_MARGIN));
     }
 }
 #pragma endregion

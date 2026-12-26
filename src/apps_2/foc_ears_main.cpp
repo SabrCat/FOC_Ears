@@ -10,6 +10,7 @@
 #include "IMUSensor.h"
 #include "EarMotor.h"
 #include "board_config.h" // ACTIVE_BOARD — per-unit calibration + capability profile
+#include "HeadpatSwitch.h"
 #ifdef FIELD_LOG
 #include "FieldLog.h"
 #endif
@@ -262,6 +263,8 @@ void Anim_Task(void *param)
 
     float distSmoothed = 150.0f; // starts at threshold — see headpat block
     float headpatIntensity = 0.0f;
+    HeadpatSwitch headpatSwitch;
+    headpatSwitch.begin(BOOT_BUTTON_PIN);
     uint32_t rightFlickStart = 0;
     uint32_t leftFlickStart = 0;
     float rightFlickAmplitude = 1.0f;
@@ -471,7 +474,10 @@ void Anim_Task(void *param)
             const float HEADPAT_FLUTTER_AMPLITUDE = 0.3f; // rad
             const float HEADPAT_FLUTTER_PHASE = 0.8f;     // rad offset between ears
 
-            float rawProximity = 1.0f - distSmoothed / HEADPAT_THRESHOLD_MM;
+            const uint32_t now = millis();
+            headpatSwitch.update(now);
+            float rawProximity = headpatSwitch.enabled() ? 1.0f - distSmoothed / HEADPAT_THRESHOLD_MM : 0.0f;
+            rawProximity = max(rawProximity, headpatSwitch.confirmationPat(now));
             float headpatAlpha = (rawProximity > headpatIntensity) ? HEADPAT_ATTACK_ALPHA : HEADPAT_RELEASE_ALPHA;
             headpatIntensity += (rawProximity - headpatIntensity) * headpatAlpha;
 

@@ -277,9 +277,10 @@ void Anim_Task(void *param)
     struct ListenEar
     {
         bool active = false;
+        bool isGlance = false; // short glance while engaged (true) or long listen while idle (false)
         float intensity = 0.0f;
-        float direction = 0.0f; // rad in [0.2, 2.3]: which way this ear listens
-        float referenceYaw = 0.0f;
+        float direction = 0.0f;      // rad, ear angle toward the sound when it was heard
+        float turnSinceHeard = 0.0f; // rad the head turned since, around the true vertical
         uint32_t holdUntil = 0;
     };
     struct FlickEar
@@ -426,6 +427,13 @@ void Anim_Task(void *param)
         // Nod bob — the ears bob along with a nod while talking.
         const float nodBob = imuState.gy / 100.0f * 0.3f * socialNorm;
 
+        // Head turn rate in °/s around the true vertical, not the board's z axis: a side tilt rotates
+        // about a horizontal axis and must not count (26.12: tilting left-right read as 80 °/s of
+        // turning and held the ears back for half a second). Up = IMUSensor's gravity direction.
+        const float rollRad = imuState.roll * DEG_TO_RAD, pitchRad = imuState.pitch * DEG_TO_RAD;
+        const float turnRate = -imuState.gx * sinf(pitchRad) + imuState.gy * sinf(rollRad) * cosf(pitchRad) +
+                               imuState.gz * cosf(rollRad) * cosf(pitchRad);
+
         // Head turn: the ears keep pointing at their spot in the room while the head turns,
         // then move to the new resting pose once it stops.
         {
@@ -434,12 +442,6 @@ void Anim_Task(void *param)
             const float RETURN_ALPHA = 0.04f;      // τ ≈ 120 ms at 200 Hz
             const float HOLD_LIMIT = 0.8f;         // rad, stays off the back stop
 
-            // Turning around the true vertical, not the board's z axis: a side tilt rotates about a
-            // horizontal axis and must not count (26.12: tilting left-right read as 80 °/s of turning
-            // and held the ears back for half a second). Up = IMUSensor's gravity direction.
-            const float rollRad = imuState.roll * DEG_TO_RAD, pitchRad = imuState.pitch * DEG_TO_RAD;
-            const float turnRate = -imuState.gx * sinf(pitchRad) + imuState.gy * sinf(rollRad) * cosf(pitchRad) +
-                                   imuState.gz * cosf(rollRad) * cosf(pitchRad);
             if (fabsf(turnRate) > TURNING_DPS)
                 lastTurningTime = now;
             directionHold += turnRate * DEG_TO_RAD * dt;
@@ -499,47 +501,64 @@ void Anim_Task(void *param)
         }
         const Pose headpatPose{.angle = HEADPAT_ANGLE, .weight = headpatIntensity, .level = Level::Touch};
 
-        // Listen — each ear independently tracks an idle direction in the room, compensated for
-        // head rotation. Right ear listens rightward, left ear leftward.
+        // Listen — now and then an ear orients toward an imagined sound. While engaged (social) it is
+        // a short GLANCE, one ear at a time: snap out, hold briefly, snap back to the partner. While
+        // idle it is a longer LISTEN; when a conversation starts, a running listen is cut short.
+        // The sound stays put in the room: the head turn since it was heard is integrated like the
+        // turn hold. Also while walking (cats listen on the move). A pat, a lean past 30° or a head
+        // tilted well back cancel it: the sound is forgotten, not resumed afterwards.
         Pose listenPoses[2];
         {
-            const float LISTEN_DEPTH = 0.8f;
-            const float LISTEN_ATTACK_ALPHA = 0.08f;
-            const float LISTEN_SUPPRESS_ALPHA = 0.005f;
-            const float LISTEN_DECAY_ALPHA = 0.01f;
-            const float LISTEN_RATE_HZ = 0.05f; // avg new events/s per ear (~1 per 20 s)
-            const uint32_t LISTEN_HOLD_MIN_MS = 10000;
-            const uint32_t LISTEN_HOLD_MAX_MS = 20000;
-            const float LISTEN_SPAWN_THRESHOLD = 0.5f;    // max suppress to allow a new event
-            const float LISTEN_SUPPRESS_THRESHOLD = 0.7f; // above this, active event fades
+            const float GLANCE_RATE_HZ = 1.0f / 20.0f; // per ear, while engaged
+            const float LISTEN_RATE_HZ = 1.0f / 15.0f; // per ear, while idle
+            const float ENGAGED_SOCIAL = 0.4f;         // social above this counts as engaged
+            const uint32_t GLANCE_HOLD_MIN_MS = 600, GLANCE_HOLD_MAX_MS = 2000;
+            const uint32_t LISTEN_HOLD_MIN_MS = 3000, LISTEN_HOLD_MAX_MS = 8000;
+            const float ORIENT_ALPHA = 0.15f;        // τ ≈ 33 ms at 200 Hz: snap toward the sound
+            const float RETURN_ALPHA = 0.04f;        // τ ≈ 125 ms at 200 Hz: back to the other poses
+            const float LISTEN_DIRECTION_MIN = 0.6f; // rad: idle listening may also go forward …
+            const float GLANCE_DIRECTION_MIN = 1.3f; // … a glance goes clearly sideways or back,
+            const float DIRECTION_MAX = 2.3f;        // … off the back stop
+            const float BLOCK_HEADPAT = 0.3f;
+            const float BLOCK_LEAN_DEG = 30.0f;
+            const float BLOCK_LOOK_UP = 0.5f;
 
-            const int32_t triggerThreshold = (int32_t)(LISTEN_RATE_HZ * dt * 65536.0f);
-            const float yawNow = imuState.yaw * DEG_TO_RAD;
-            const float suppress = constrain(socialNorm + gaitNorm, 0.0f, 1.0f);
+            const bool engaged = socialNorm > ENGAGED_SOCIAL;
+            const bool blocked = headpatIntensity > BLOCK_HEADPAT || fabsf(headLean) > BLOCK_LEAN_DEG ||
+                                 lookUpPose.weight > BLOCK_LOOK_UP;
+            // 24-bit resolution: with 16 bits any rate below 1 per 328 s rounds to "never".
+            const int32_t trigger = (int32_t)((engaged ? GLANCE_RATE_HZ : LISTEN_RATE_HZ) * dt * 16777216.0f);
 
             for (Side side : BOTH_EARS)
             {
                 ListenEar &listen = listenEars[side.index];
-                if (!listen.active && suppress < LISTEN_SPAWN_THRESHOLD && random(65536) < triggerThreshold)
+                const ListenEar &otherEar = listenEars[1 - side.index];
+                if (!listen.active && !blocked && !(engaged && otherEar.active) && random(16777216) < trigger)
                 {
-                    listen.direction = (float)random(20, 231) / 100.0f;
-                    listen.referenceYaw = yawNow;
-                    listen.holdUntil = now + LISTEN_HOLD_MIN_MS +
-                                       (uint32_t)random(0L, (long)(LISTEN_HOLD_MAX_MS - LISTEN_HOLD_MIN_MS));
                     listen.active = true;
+                    listen.isGlance = engaged;
+                    listen.turnSinceHeard = 0.0f;
+                    const float directionMin = engaged ? GLANCE_DIRECTION_MIN : LISTEN_DIRECTION_MIN;
+                    listen.direction = directionMin + (float)random(0, 1001) / 1000.0f * (DIRECTION_MAX - directionMin);
+                    const uint32_t holdMin = engaged ? GLANCE_HOLD_MIN_MS : LISTEN_HOLD_MIN_MS;
+                    const uint32_t holdMax = engaged ? GLANCE_HOLD_MAX_MS : LISTEN_HOLD_MAX_MS;
+                    listen.holdUntil = now + holdMin + (uint32_t)random(0L, (long)(holdMax - holdMin));
                 }
-                const bool inHold = listen.active && now < listen.holdUntil;
-                // Hard threshold: during hold, intensity targets 1.0 while quiet and 0 when active.
-                // Recovery from brief activity reuses the same fast attack alpha.
-                const float desired = (inHold && suppress < LISTEN_SUPPRESS_THRESHOLD) ? 1.0f : 0.0f;
-                if (listen.active && !inHold && listen.intensity < 0.01f)
+                if (blocked)
+                    listen.holdUntil = now;
+                if (engaged && listen.active && !listen.isGlance)
+                {
+                    listen.holdUntil = min(listen.holdUntil, now + GLANCE_HOLD_MIN_MS); // back to the partner soon
+                    listen.isGlance = true;
+                }
+                const bool holding = listen.active && now < listen.holdUntil;
+                const float desired = holding ? 1.0f : 0.0f;
+                listen.intensity += (desired - listen.intensity) * (desired > listen.intensity ? ORIENT_ALPHA : RETURN_ALPHA);
+                if (listen.active && !holding && listen.intensity < 0.01f)
                     listen.active = false;
-                const float alpha = (desired > listen.intensity) ? LISTEN_ATTACK_ALPHA : inHold ? LISTEN_SUPPRESS_ALPHA
-                                                                                                : LISTEN_DECAY_ALPHA;
-                listen.intensity += (desired - listen.intensity) * alpha;
-                float headDelta = yawNow - listen.referenceYaw;
-                headDelta = fmodf(headDelta + PI, 2.0f * PI) - PI;
-                const float listenAngle = constrain(REST_ANGLE - LISTEN_DEPTH * sinf(listen.direction - side.sign * headDelta), 0.2f, 2.3f);
+                if (listen.active)
+                    listen.turnSinceHeard += turnRate * DEG_TO_RAD * dt;
+                const float listenAngle = constrain(listen.direction + side.sign * listen.turnSinceHeard, 0.2f, 2.3f);
                 listenPoses[side.index] = {.angle = listenAngle, .weight = listen.intensity, .level = Level::Attention};
             }
         }

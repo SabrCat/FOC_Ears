@@ -453,9 +453,9 @@ void Anim_Task(void *param)
         // snaps to 0 instantly on dropout; headpatIntensity then decays via RELEASE_ALPHA.
         {
             const float HEADPAT_THRESHOLD_MM = 150.0f;
-            const float HEADPAT_DEPTH = 1.0f;             // rad toward forward at full contact
+            const float HEADPAT_DEPTH = 1.0f;             // rad outward (toward back) at full contact
             const float HEADPAT_ATTACK_ALPHA = 0.5f;      // τ ≈ 20 ms at 200 Hz
-            const float HEADPAT_RELEASE_ALPHA = 0.02f;    // τ ≈ 250 ms at 200 Hz
+            const float HEADPAT_RELEASE_ALPHA = 0.04f;    // τ ≈ 125 ms at 200 Hz
             const float HEADPAT_FLUTTER_THRESHOLD = 0.7f; // intensity fraction where flutter starts
             const float HEADPAT_FLUTTER_FREQ_HZ = 10.0f;
             const float HEADPAT_FLUTTER_AMPLITUDE = 0.3f; // rad
@@ -465,7 +465,7 @@ void Anim_Task(void *param)
             float headpatAlpha = (rawProximity > headpatIntensity) ? HEADPAT_ATTACK_ALPHA : HEADPAT_RELEASE_ALPHA;
             headpatIntensity += (rawProximity - headpatIntensity) * headpatAlpha;
 
-            float headpatOffset = -headpatIntensity * HEADPAT_DEPTH;
+            float headpatOffset = headpatIntensity * HEADPAT_DEPTH;
 
             // Flutter — oscillation envelope opens only at high intensity (very close contact).
             float flutterEnv = constrain(

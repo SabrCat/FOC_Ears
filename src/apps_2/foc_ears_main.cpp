@@ -434,9 +434,15 @@ void Anim_Task(void *param)
             const float RETURN_ALPHA = 0.04f;      // τ ≈ 120 ms at 200 Hz
             const float HOLD_LIMIT = 0.8f;         // rad, stays off the back stop
 
-            if (fabsf(imuState.gz) > TURNING_DPS)
+            // Turning around the true vertical, not the board's z axis: a side tilt rotates about a
+            // horizontal axis and must not count (26.12: tilting left-right read as 80 °/s of turning
+            // and held the ears back for half a second). Up = IMUSensor's gravity direction.
+            const float rollRad = imuState.roll * DEG_TO_RAD, pitchRad = imuState.pitch * DEG_TO_RAD;
+            const float turnRate = -imuState.gx * sinf(pitchRad) + imuState.gy * sinf(rollRad) * cosf(pitchRad) +
+                                   imuState.gz * cosf(rollRad) * cosf(pitchRad);
+            if (fabsf(turnRate) > TURNING_DPS)
                 lastTurningTime = now;
-            directionHold += imuState.gz * DEG_TO_RAD * dt;
+            directionHold += turnRate * DEG_TO_RAD * dt;
             if (now - lastTurningTime > STOPPED_AFTER_MS)
                 directionHold -= directionHold * RETURN_ALPHA;
             directionHold = constrain(directionHold, -HOLD_LIMIT, HOLD_LIMIT);

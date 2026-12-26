@@ -278,6 +278,7 @@ void Anim_Task(void *param)
     {
         bool active = false;
         bool isGlance = false; // short glance while engaged (true) or long listen while idle (false)
+        bool flickWhenBack = false; // close this glance/listen with a flick once the ear is back
         float intensity = 0.0f;
         float direction = 0.0f;      // rad, ear angle toward the sound when it was heard
         float turnSinceHeard = 0.0f; // rad the head turned since, around the true vertical
@@ -290,6 +291,22 @@ void Anim_Task(void *param)
     };
     ListenEar listenEars[2];
     FlickEar flickEars[2];
+    // A petting session ends with a reaction: both ears huff back, hold, come back and grumble
+    // with a few flicks, one ear a little behind the other, a bit different each time.
+    struct PettingSession
+    {
+        bool wasReal = false;             // the hand came close enough to count as petting
+        uint32_t handLastSeen = 0;        // ms
+        bool reacting = false;            // huff + grumble flicks running
+        uint32_t reactionStart = 0;       // ms
+        float huffDepth = 0.0f;           // rad back
+        float huffHoldMs = 0.0f;
+        float earLagMs[2] = {0.0f, 0.0f}; // one ear trails the other
+        int flickCount = 0;
+        float flickStartMs[3] = {};       // from the reaction start
+        float flickAmplitude[3] = {};
+    };
+    PettingSession petting;
     float directionHold = 0.0f;
     uint32_t lastTurningTime = 0;
 
@@ -510,6 +527,7 @@ void Anim_Task(void *param)
         // turn hold. Also while walking (cats listen on the move). A pat, a lean past 30° or a head
         // tilted well back cancel it: the sound is forgotten, not resumed afterwards.
         Pose listenPoses[2];
+        bool backFromSound[2] = {false, false}; // this ear just came back from a glance/listen
         {
             const float GLANCE_RATE_HZ = 1.0f / 20.0f; // per ear, while engaged
             const float LISTEN_RATE_HZ = 1.0f / 15.0f; // per ear, while idle
@@ -524,6 +542,7 @@ void Anim_Task(void *param)
             const float BLOCK_HEADPAT = 0.3f;
             const float BLOCK_LEAN_DEG = 30.0f;
             const float BLOCK_LOOK_UP = 0.5f;
+            const float BACK_INTENSITY = 0.05f; // ≈ 375 ms after the hold ends: the ear is back
 
             const bool engaged = socialNorm > ENGAGED_SOCIAL;
             const bool blocked = headpatIntensity > BLOCK_HEADPAT || fabsf(headLean) > BLOCK_LEAN_DEG ||
@@ -539,6 +558,7 @@ void Anim_Task(void *param)
                 {
                     listen.active = true;
                     listen.isGlance = engaged;
+                    listen.flickWhenBack = true;
                     listen.turnSinceHeard = 0.0f;
                     const float directionMin = engaged ? GLANCE_DIRECTION_MIN : LISTEN_DIRECTION_MIN;
                     listen.direction = directionMin + (float)random(0, 1001) / 1000.0f * (DIRECTION_MAX - directionMin);
@@ -547,7 +567,10 @@ void Anim_Task(void *param)
                     listen.holdUntil = now + holdMin + (uint32_t)random(0L, (long)(holdMax - holdMin));
                 }
                 if (blocked)
+                {
                     listen.holdUntil = now;
+                    listen.flickWhenBack = false; // whatever took the ear (a pat) closes it, not the sound
+                }
                 if (engaged && listen.active && !listen.isGlance)
                 {
                     listen.holdUntil = min(listen.holdUntil, now + GLANCE_HOLD_MIN_MS); // back to the partner soon
@@ -556,6 +579,11 @@ void Anim_Task(void *param)
                 const bool holding = listen.active && now < listen.holdUntil;
                 const float desired = holding ? 1.0f : 0.0f;
                 listen.intensity += (desired - listen.intensity) * (desired > listen.intensity ? ORIENT_ALPHA : RETURN_ALPHA);
+                if (listen.flickWhenBack && !holding && listen.intensity < BACK_INTENSITY)
+                {
+                    listen.flickWhenBack = false;
+                    backFromSound[side.index] = true;
+                }
                 if (listen.active && !holding && listen.intensity < 0.01f)
                     listen.active = false;
                 if (listen.active)
@@ -565,29 +593,98 @@ void Anim_Task(void *param)
             }
         }
 
-        // Flicks — randomly triggered per ear, dampened sine wave transient.
+        // Flicks — dampened sine wave transient. Besides the random ones an ear flicks once when it
+        // is back from a glance or listen ("nothing there"). When a petting session is over, both
+        // ears react: huff back, hold, come back, then 2-3 grumble flicks; one ear trails the other
+        // a little. It rides on the flick channel (also in the log). Random flicks only while the
+        // ear is free: no sound, no hand, no reaction. (26.12: a 7-10 Hz shake read as an echo of
+        // the pat flutter, a shake after a short huff as overshoot.)
         float flickOffsets[2];
         {
             const uint32_t FLICK_DURATION_MS = 200;
             const float FLICK_RATE_HZ = 0.16f;      // avg flicks/s per ear (0.3 at GPN, but the loop ran at ~108 Hz, not 200)
             const float FLICK_AMPLITUDE_MIN = 1.0f; // rad
             const float FLICK_AMPLITUDE_MAX = 2.0f; // rad
+            const float HAND_GONE_INTENSITY = 0.05f; // headpat below this: the hand is gone
+            const float REAL_PAT_INTENSITY = 0.5f;   // a pat that got this far makes it a petting session
+            const uint32_t SESSION_OVER_MS = 800;    // hand away this long: shake it off (stroke gaps 26.12: up to 0.75 s, one 1.0)
+            const float HUFF_RISE_MS = 70.0f, HUFF_RELEASE_MS = 150.0f;
+            const float HUFF_DEPTH_MIN = 0.6f, HUFF_DEPTH_MAX = 0.9f;         // rad command back
+            const float HUFF_HOLD_MIN_MS = 500.0f, HUFF_HOLD_MAX_MS = 900.0f; // 150-300 ms was gone too soon (26.12)
+            const float EAR_LAG_MIN_MS = 30.0f, EAR_LAG_MAX_MS = 90.0f;       // the trailing ear
+            const float GRUMBLE_GAP_MIN_MS = 150.0f, GRUMBLE_GAP_MAX_MS = 450.0f; // flick start to flick start
+
+            auto randomBetween = [](float low, float high) { return low + (float)random(0, 1001) / 1000.0f * (high - low); };
+            auto smoothStep = [](float x) { return x * x * (3.0f - 2.0f * x); };
+
+            if (headpatIntensity > REAL_PAT_INTENSITY)
+                petting.wasReal = true;
+            if (headpatIntensity >= HAND_GONE_INTENSITY)
+            {
+                petting.handLastSeen = now;
+                petting.reacting = false; // the hand is back: the pat takes over
+            }
+            else if (petting.wasReal && now - petting.handLastSeen > SESSION_OVER_MS)
+            {
+                petting.wasReal = false;
+                petting.reacting = true;
+                petting.reactionStart = now;
+                petting.huffDepth = randomBetween(HUFF_DEPTH_MIN, HUFF_DEPTH_MAX);
+                petting.huffHoldMs = randomBetween(HUFF_HOLD_MIN_MS, HUFF_HOLD_MAX_MS);
+                const int leader = (int)random(2);
+                petting.earLagMs[leader] = 0.0f;
+                petting.earLagMs[1 - leader] = randomBetween(EAR_LAG_MIN_MS, EAR_LAG_MAX_MS);
+                petting.flickCount = (int)random(2, 4); // 2 or 3
+                float flickAtMs = HUFF_RISE_MS + petting.huffHoldMs + HUFF_RELEASE_MS;
+                for (int k = 0; k < petting.flickCount; k++)
+                {
+                    petting.flickStartMs[k] = flickAtMs;
+                    petting.flickAmplitude[k] = randomBetween(FLICK_AMPLITUDE_MIN, FLICK_AMPLITUDE_MAX);
+                    flickAtMs += randomBetween(GRUMBLE_GAP_MIN_MS, GRUMBLE_GAP_MAX_MS);
+                }
+            }
+            if (petting.reacting && (float)(now - petting.reactionStart) >
+                                        max(petting.earLagMs[0], petting.earLagMs[1]) +
+                                            petting.flickStartMs[petting.flickCount - 1] + FLICK_DURATION_MS)
+                petting.reacting = false;
+
+            // This ear's part of the reaction at this moment.
+            auto reactionOffset = [&](Side side)
+            {
+                const float elapsedMs = (float)(now - petting.reactionStart) - petting.earLagMs[side.index];
+                if (elapsedMs < 0.0f)
+                    return 0.0f;
+                const float releaseStartMs = HUFF_RISE_MS + petting.huffHoldMs;
+                float offset = 0.0f;
+                if (elapsedMs < HUFF_RISE_MS)
+                    offset = petting.huffDepth * smoothStep(elapsedMs / HUFF_RISE_MS);
+                else if (elapsedMs < releaseStartMs)
+                    offset = petting.huffDepth;
+                else if (elapsedMs < releaseStartMs + HUFF_RELEASE_MS)
+                    offset = petting.huffDepth * (1.0f - smoothStep((elapsedMs - releaseStartMs) / HUFF_RELEASE_MS));
+                for (int k = 0; k < petting.flickCount; k++)
+                {
+                    const float ft = (elapsedMs - petting.flickStartMs[k]) / FLICK_DURATION_MS;
+                    if (ft >= 0.0f && ft < 1.0f)
+                        offset += petting.flickAmplitude[k] * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
+                }
+                return offset;
+            };
 
             const int32_t flickTriggerThreshold = (int32_t)(FLICK_RATE_HZ * dt * 65536.0f);
             for (Side side : BOTH_EARS)
             {
                 FlickEar &flick = flickEars[side.index];
-                if (random(65536) < flickTriggerThreshold && now - flick.start > FLICK_DURATION_MS)
-                {
-                    flick.start = now;
-                    flick.amplitude = FLICK_AMPLITUDE_MIN +
-                                      (float)random(0, 101) / 100.0f * (FLICK_AMPLITUDE_MAX - FLICK_AMPLITUDE_MIN);
-                }
-                flickOffsets[side.index] = 0.0f;
+                const bool flicking = now - flick.start <= FLICK_DURATION_MS;
+                const bool earBusy = listenEars[side.index].active || headpatIntensity >= HAND_GONE_INTENSITY ||
+                                     petting.reacting;
+                if (!flicking && (backFromSound[side.index] || (!earBusy && random(65536) < flickTriggerThreshold)))
+                    flick = {.start = now, .amplitude = randomBetween(FLICK_AMPLITUDE_MIN, FLICK_AMPLITUDE_MAX)};
+                flickOffsets[side.index] = petting.reacting ? reactionOffset(side) : 0.0f;
                 if (now - flick.start < FLICK_DURATION_MS)
                 {
                     float ft = (float)(now - flick.start) / FLICK_DURATION_MS;
-                    flickOffsets[side.index] = flick.amplitude * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
+                    flickOffsets[side.index] += flick.amplitude * expf(-4.0f * ft) * sinf(ft * PI * 2.0f);
                 }
             }
         }

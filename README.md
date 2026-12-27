@@ -1,10 +1,10 @@
-Hi there! Greetings from GPN24.
+Hi there! Greetings from 40C3.
 
-**The new PCB version is working** but there is no dedicated documentation yet. All code and KiCad files are available [on the rev2 branch](https://github.com/HB-Stratos/FOC_Ears/tree/rev-2), 3d printed parts will follow shortly after GPN. Documentation will also follow soon. The PCB is fully functional and all sensors have been tested, though the debounce capacitor on the boot button is too large for the internal pull-up resistor, so the board boots into bootloader if it hasn't been on in a while. 
-
-Hi there! Since the below was written, a few more things have happened:
+**The new PCB version is working** and available [on the rev2 branch](https://github.com/HB-Stratos/FOC_Ears/tree/rev-2). It comes with full PCB files and a much improved code structure and animation system compared to the perfboard version. 3d print files and documentation are coming in the near future (probably sooner if you ask me about it). The PCB is fully functional and all sensors have been tested, though the debounce capacitor on the boot button is too large for the internal pull-up resistor, so the board boots into bootloader if it hasn't been on in a while. If you are building the perfboard DIY version, you likely want to backport the code from the PCB version. If you are working on a DIY version and need help with doing this, please do get in contact. 
 
 Also, you can still **send me your Email if you want to get involved with development** and I'll reach out (or just open an issue). [Click Here](https://app.formbricks.com/s/cmjj02hcw36xmad01dme5074u).
+
+The below text documents the perfboard DIY version, which I later translated into the PCB version.
 
 # FOC Ears: Dead Silent Animatronics, a Prototype
 
